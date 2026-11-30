@@ -1,7 +1,8 @@
 import { read, send, submissionKey } from "./api.js";
 import { examTable } from "./dashboard.js";
 import { createQuestionImageViewer } from "./question-image.js";
-import { bindForm, bindRecordDeletion, deleteRecordButton, empty, escape, examCounts, examStatus, option, pageHeader, scoreLabel, subjectOptions, subjects, verdictLabels, verdictStatus } from "./ui.js";
+import { bindForm, bindRecordDeletion, correctionReviewFacts, deleteRecordButton, empty, escape, examCounts, examStatus, learningAdviceFacts, option, pageHeader,
+	processIssueFacts, processIssueStatus, scoreLabel, subjectOptions, subjects, verdictLabels, verdictStatus } from "./ui.js";
 
 const fileTypes = "image/jpeg,image/png,image/webp,application/pdf";
 const maxFileBytes = 12 * 1024 * 1024;
@@ -10,7 +11,7 @@ const maxFiles = 12;
 const regradeTime = new Intl.DateTimeFormat("zh-CN", {
 	year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Shanghai",
 });
-const regradeFields = { prompt: "题干", response: "作答识别", referenceAnswer: "参考答案" };
+const regradeFields = { prompt: "题干", response: "作答识别", referenceAnswer: "参考答案", processIssue: "过程分析" };
 
 export function renderExams(container, exams, session, { notice, reload }) {
 	const action = session.role === "reviewer" ? (exam) => deleteRecordButton("exams", exam) : undefined;
@@ -115,7 +116,7 @@ export function renderExam(container, exam, session, skills, options) {
 	const retryable = canCorrect && exam.retryAvailable;
 	const cloud = session.modelProvider === "openai-codex";
 	const requestedItem = exam.items.findIndex((item) => item.id === options.item);
-	const firstWrong = exam.items.findIndex((item) => item.verdict === "incorrect" && !item.ignored);
+	const firstWrong = exam.items.findIndex((item) => !item.ignored && (item.verdict === "incorrect" || item.processIssue));
 	const target = requestedItem >= 0 ? requestedItem : Math.max(0, firstWrong);
 	const skillLabels = new Map(skills.filter((skill) => skill.subject === exam.subject).map((skill) => [skill.id, skill.label]));
 	const retained = new Map(exam.regrade?.changes.filter(({ kind }) => kind === "retained").map(({ itemId, before }) => [itemId, before]));
@@ -163,7 +164,7 @@ export function renderExam(container, exam, session, skills, options) {
 			bindForm(container, `#correct-verdict-${index}`, async (data) => {
 				const choice = data.get("verdict");
 				const ignored = choice === "ignore";
-				if (ignored ? item.ignored : !item.ignored && choice === item.verdict) return;
+				if (ignored ? item.ignored : !item.ignored && !item.problemIssue && choice === item.verdict) return;
 				const update = ignored ? { id: item.id, ignored } : { id: item.id, verdict: choice, ignored };
 				await send(`/exams/${id}/grade`, "PUT", { items: [update], revision: exam.revision });
 				options.notice(ignored ? "已忽略此题。" : item.ignored && choice === item.verdict ? "已取消忽略。" : "判定已更新。");
@@ -252,7 +253,12 @@ function regradeRow(change, examId) {
 
 function regradeVerdict(result, withScore) {
 	const points = withScore ? `<span class="muted">${result.maxScore == null ? "未记录分值" : scoreText(result)}</span>` : "";
-	return `${verdictStatus(result.verdict)}${points}`;
+	return `${itemStatus(result)}${points}`;
+}
+
+function itemStatus({ verdict, answerVerdict = verdict, processIssue }) {
+	const processStatus = processIssueStatus(processIssue, answerVerdict);
+	return processStatus && answerVerdict === "correct" ? processStatus : `${verdictStatus(answerVerdict)} ${processStatus}`;
 }
 
 function scoreText({ score, maxScore }) {
@@ -269,13 +275,18 @@ function readItem(exam, item, skillLabels, { index, open, canCorrect, canTutor, 
 		? '<span class="status pending">沿用上一版</span>' : "";
 	const correction = canCorrect ? `<details class="details-card"><summary>改判</summary><div><form id="correct-verdict-${index}" class="stack">
 		<label class="row">判定<select name="verdict">${Object.entries(verdictLabels).map(([key, label]) => option(key, label, selected)).join("")}${option("ignore", "忽略", selected)}</select></label>
-		<p class="muted small">${item.ignored ? "选择「错误」可恢复收录到错题本。" : "忽略后，错题本和复练选题会跳过本题。"}</p>
+		<p class="muted small">${item.ignored ? "选择原判定可取消忽略。" : "忽略后，错题本和复练选题会跳过本题。"}</p>
+		${item.problemIssue ? '<p class="muted small">保存判定后将以复核结果处理题面问题。</p>' : ""}
 		<p class="form-error" role="alert"></p><div><button class="button secondary" type="submit">保存改判</button></div></form></div></details>` : "";
-	const details = `<details class="details-card" id="exam-item-${index}"${open ? " open" : ""}><summary>第 ${escape(item.number)} 题 ${verdictStatus(verdict)} ${points} ${ignored} ${carriedOver}</summary><div class="stack">
+	const details = `<details class="details-card" id="exam-item-${index}"${open ? " open" : ""}><summary>第 ${escape(item.number)} 题 ${itemStatus(item)} ${points} ${ignored} ${carriedOver}</summary><div class="stack">
 		<p class="text-wrap">${escape(item.prompt)}</p>
-		<dl class="facts">${fact("作答", item.response)}${fact("知识点", skillLabels.get(item.skillId))}${fact("参考答案", item.referenceAnswer)}${fact("批改说明", item.feedback)}${fact("错因", verdict === "incorrect" ? item.errorCause : "")}${fact("原卷依据", [item.page == null ? "" : `第 ${item.page} 页`, item.evidence].filter(Boolean).join(" · "))}${fact("评分细则", item.maxScore == null ? "" : item.rubric)}</dl>
+		<dl class="facts">${fact("题面问题", item.problemIssue)}${fact(item.correction ? "原作答" : "作答", item.response)}
+			${fact("订正笔记", item.correction)}${correctionReviewFacts(item)}${processIssueFacts(item.processIssue)}${fact("知识点", skillLabels.get(item.skillId))}
+			${fact("参考答案", item.referenceAnswer)}${fact("批改说明", item.feedback)}${fact("错因", verdict === "incorrect" ? item.errorCause : "")}
+			${learningAdviceFacts(item.wrongAnalysis?.learningAdvice ?? item.learningAdvice)}
+			${fact("原卷依据", [item.page == null ? "" : `第 ${item.page} 页`, item.evidence].filter(Boolean).join(" · "))}${fact("评分细则", item.maxScore == null ? "" : item.rubric)}</dl>
 		${canTutor ? `<div><a class="button secondary" href="${tutor}">问这道题</a></div>` : ""}${correction}</div></details>`;
-	if (verdict === "correct" || !exam.attachments.length) return details;
+	if (!exam.attachments.length || (verdict === "correct" && !item.processIssue && !item.problemIssue)) return details;
 	const label = `第 ${escape(item.number)} 题`;
 	const imagePath = `/exams/${encodeURIComponent(exam.id)}/items/${encodeURIComponent(item.id)}/image`;
 	const source = exam.hasPublishedResult && item.page != null

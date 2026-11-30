@@ -18,15 +18,20 @@ export function parse<T>(schema: ZodType<T>, value: unknown, message = "请求�
 }
 
 export function examSummary(exam: Exam): ExamSummary {
-	const { id, title, subject, status, error, createdAt, obtained, possible, worksheetId } = exam;
+	const { id, title, subject, source = "automatic", status, error, createdAt, obtained, possible, worksheetId } = exam;
 	const counts = { correct: 0, incorrect: 0, uncertain: 0 };
+	let processIssueCount = 0;
 	const hasPublishedResult = exam.hasPublishedResult ?? status === "published";
-	const retryAvailable = exam.attachments.length > 0 && status !== "queued" && status !== "processing";
+	const retryAvailable = source === "automatic" && exam.attachments.length > 0 && status !== "queued" && status !== "processing";
 	if (hasPublishedResult) {
-		for (const { verdict } of exam.items) counts[verdict]++;
+		for (const { verdict, answerVerdict, processIssue, ignored, problemIssue } of exam.items) {
+			const result = problemIssue ? "uncertain" : source === "automatic" ? answerVerdict ?? verdict : verdict;
+			counts[result]++;
+			if (processIssue && !ignored && !problemIssue) processIssueCount++;
+		}
 	}
-	return { id, title, subject, status, error, createdAt, obtained, possible, worksheetId, hasPublishedResult, retryAvailable,
-		correctCount: counts.correct, incorrectCount: counts.incorrect, uncertainCount: counts.uncertain };
+	return { id, title, subject, source, status, error, createdAt, obtained, possible, worksheetId, hasPublishedResult, retryAvailable,
+		correctCount: counts.correct, incorrectCount: counts.incorrect, uncertainCount: counts.uncertain, processIssueCount };
 }
 
 export function examDetail(exam: Exam, role: Role, regrade: ExamRegrade | null) {
@@ -37,7 +42,8 @@ export function examDetail(exam: Exam, role: Role, regrade: ExamRegrade | null) 
 		referenceText: canReview ? exam.referenceText : "",
 		attachments: exam.attachments.map(({ id, name, mimeType }) => ({ id, name, mimeType,
 			url: `/api/exams/${exam.id}/attachments/${id}` })),
-		items: canReview || exam.hasPublishedResult ? exam.items : [],
+		items: canReview || exam.hasPublishedResult ? exam.items.map((item) =>
+			({ ...item, learningAdvice: item.wrongAnalysis?.learningAdvice ?? item.learningAdvice })) : [],
 		regrade: exam.hasPublishedResult ? regrade : null,
 	};
 }

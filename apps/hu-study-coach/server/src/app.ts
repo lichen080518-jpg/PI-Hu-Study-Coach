@@ -15,13 +15,15 @@ import { getSkills } from "./practice.ts";
 import { registerQuestionImageRoutes } from "./question-images.ts";
 import { registerSecurity } from "./security.ts";
 import { Store } from "./store.ts";
+import { registerTeacherQuestionRoutes } from "./teacher-question-routes.ts";
 import { registerTutorRoutes } from "./tutor-routes.ts";
 import { MAX_FILE_BYTES, MAX_FILES } from "./uploads.ts";
 import { createWorksheetGeneration } from "./worksheet-generation.ts";
 import { registerWorksheetRoutes, worksheetSummary } from "./worksheet-routes.ts";
+import { registerWrongAnalysisRoutes } from "./wrong-analysis-routes.ts";
 
 const clientDirectory = new URL("../../client/", import.meta.url);
-const assets = ["api.js", "app.js", "dashboard.js", "model-settings.js", "papers.js", "question-image.js", "tutor.js", "ui.js", "worksheets.js", "styles.css"];
+const assets = ["api.js", "app.js", "dashboard.js", "model-settings.js", "papers.js", "question-image.js", "teacher-collection.js", "tutor.js", "ui.js", "worksheets.js", "styles.css"];
 
 export async function buildApp(options: { env?: NodeJS.ProcessEnv; tutor?: Tutor; logger?: boolean } = {}) {
 	const env = options.env ?? process.env;
@@ -39,9 +41,12 @@ export async function buildApp(options: { env?: NodeJS.ProcessEnv; tutor?: Tutor
 	await mkdir(attachmentsDir, { recursive: true, mode: 0o700 });
 	const store = new Store(join(dataDirectory, "study.sqlite"));
 	const credentials = createCodexCredentials(dataDirectory, env);
-	const modelSettings = createModelSettings(store, env, credentials, options.tutor);
 	const app = fastify({ logger: options.logger ?? true, bodyLimit: 2 * 1024 * 1024, requestTimeout: 180_000,
 		forceCloseConnections: true });
+	const modelSettings = createModelSettings(store, env, credentials, options.tutor, (event) => {
+		if (event.event === "timed-out" || event.event === "failed") app.log.warn(event, "Grading model request");
+		else app.log.info(event, "Grading model request");
+	});
 	app.setErrorHandler<FastifyError>((error, request, reply) => {
 		if (error instanceof HttpError) return reply.code(error.statusCode).send({ message: error.message });
 		const status = error.statusCode ?? 500;
@@ -64,6 +69,8 @@ export async function buildApp(options: { env?: NodeJS.ProcessEnv; tutor?: Tutor
 	registerCodexLoginRoutes(app, auth, credentials);
 	registerExamRoutes(app, store, auth, attachmentsDir, jobs.wake, modelSettings);
 	registerQuestionImageRoutes(app, store, auth, attachmentsDir);
+	registerTeacherQuestionRoutes(app, store, auth, getTutor, attachmentsDir);
+	registerWrongAnalysisRoutes(app, store, auth, getTutor);
 	registerWorksheetRoutes(app, store, auth, generation);
 	registerTutorRoutes(app, store, auth, getTutor);
 	app.get("/api/skills", async (request) => {
@@ -75,8 +82,10 @@ export async function buildApp(options: { env?: NodeJS.ProcessEnv; tutor?: Tutor
 		const exams = store.listExams();
 		const worksheets = store.listWorksheets();
 		const { wrong, trend } = analyze(exams, worksheets);
-		return { exams: exams.map(examSummary), wrong, trend, worksheets: worksheets.map(worksheetSummary),
-			reviewCount: role === "reviewer" ? exams.filter((exam) => exam.status === "review" || exam.status === "failed").length
+		const automaticExams = exams.filter((exam) => exam.source !== "teacher");
+		const teacherPapers = exams.filter((exam) => exam.source === "teacher");
+		return { exams: automaticExams.map(examSummary), teacherPapers: teacherPapers.map(examSummary), wrong, trend, worksheets: worksheets.map(worksheetSummary),
+			reviewCount: role === "reviewer" ? automaticExams.filter((exam) => exam.status === "review" || exam.status === "failed").length
 				+ worksheets.filter(({ attempt }) => attempt?.items.some(({ score }) => score === null)).length : 0 };
 	});
 	app.get("/", async (_request, reply) => reply.type("text/html; charset=utf-8").send(await readFile(new URL("index.html", clientDirectory))));

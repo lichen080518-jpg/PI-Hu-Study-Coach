@@ -2,6 +2,7 @@ import { read, send } from "./api.js";
 import { renderOverview, renderWrong } from "./dashboard.js";
 import { renderModelSettings } from "./model-settings.js";
 import { renderExam, renderExams, renderUpload } from "./papers.js";
+import { renderTeacherCollection, renderTeacherPaper, teacherPaperHref } from "./teacher-collection.js";
 import { renderTutor } from "./tutor.js";
 import { bindForm, empty, pageHeader, subjects } from "./ui.js";
 import { renderWorksheet, renderWorksheets } from "./worksheets.js";
@@ -41,6 +42,11 @@ async function renderRoute(focus = false) {
 		location.replace("#overview");
 		return;
 	}
+	if (section === "exams" && id === "upload" && query.get("source") === "teacher" && !query.has("worksheet")) {
+		query.delete("source");
+		location.replace(`#errors/collect${query.size ? `?${query}` : ""}`);
+		return;
+	}
 	const currentVersion = ++version;
 	for (const link of navigation.querySelectorAll("[data-section]")) {
 		if (link.dataset.section === section) link.setAttribute("aria-current", "page");
@@ -53,14 +59,18 @@ async function renderRoute(focus = false) {
 	const examId = query.get("exam");
 	const itemId = query.get("item");
 	const worksheetId = query.get("worksheet");
-	const dashboardNeeded = section === "overview" || section === "errors" || ((section === "practice" || section === "exams") && !id);
+	const teacherCollection = section === "errors" && id === "collect";
+	const teacherPaperId = teacherCollection ? query.get("paper") : null;
+	const dashboardNeeded = section === "overview" || (section === "errors" && !teacherPaperId)
+		|| ((section === "practice" || section === "exams") && !id);
 	let detailRequest;
 	if (section === "exams" && id && id !== "upload") detailRequest = read(`/exams/${encodeURIComponent(id)}`);
 	if (section === "exams" && id === "upload" && worksheetId) detailRequest = read(`/worksheets/${encodeURIComponent(worksheetId)}`);
 	if (section === "practice" && id) detailRequest = read(`/worksheets/${encodeURIComponent(id)}`);
 	if (section === "tutor" && examId && itemId) detailRequest = read(`/exams/${encodeURIComponent(examId)}`);
 	if (section === "settings") detailRequest = read("/model-settings");
-	const sessionNeeded = section === "tutor" || (section === "exams" && id);
+	if (teacherPaperId) detailRequest = read(`/teacher-papers/${encodeURIComponent(teacherPaperId)}`);
+	const sessionNeeded = section === "tutor" || (section === "exams" && id) || teacherCollection;
 	try {
 		const [dashboard, detail, access] = await Promise.all([
 			dashboardNeeded ? read("/dashboard") : null,
@@ -73,11 +83,27 @@ async function renderRoute(focus = false) {
 		const options = { notice, reload: () => version === currentVersion ? renderRoute() : undefined };
 		switch (section) {
 			case "overview": cleanup = renderOverview(main, dashboard, session); break;
-			case "errors": renderWrong(main, dashboard, skills, session, options.notice); break;
+			case "errors":
+				if (teacherPaperId) {
+					const refresh = () => {
+						const current = route();
+						if (current.section === "errors" && current.id === "collect" && current.query.get("paper") === teacherPaperId) {
+							return renderRoute();
+						}
+					};
+					renderTeacherPaper(main, detail, session, skills, { notice, refresh, item: itemId, page: Number(query.get("page")) });
+				} else if (teacherCollection) {
+					const subject = query.get("subject");
+					renderTeacherCollection(main, dashboard.teacherPapers, session, Object.hasOwn(subjects, subject) ? subject : "math");
+				} else renderWrong(main, dashboard, skills, session, options.notice);
+				break;
 			case "exams":
 				if (id === "upload") {
 					const subject = query.get("subject");
 					renderUpload(main, session, detail, Object.hasOwn(subjects, subject) ? subject : "math");
+				} else if (detail?.source === "teacher") {
+					location.replace(teacherPaperHref(id, { item: itemId, page: query.get("page") }));
+					return;
 				} else if (id) cleanup = renderExam(main, detail, session, skills, { ...options, item: itemId });
 				else renderExams(main, dashboard.exams, session, options);
 				break;

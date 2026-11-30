@@ -2,6 +2,7 @@ import { createModels, createProvider, getSupportedThinkingLevels, type Api, typ
 	type ThinkingLevel } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
+import type { GradingRequestLog } from "./grading-timeouts.ts";
 import { TutorError } from "./tutor-error.ts";
 
 export type TutorModelSelection =
@@ -11,6 +12,7 @@ export type TutorModelSelection =
 export interface TutorOptions {
 	credentials?: CredentialStore;
 	active?: TutorModelSelection;
+	onGradingEvent?: (event: GradingRequestLog) => void;
 }
 
 export interface TutorRuntime {
@@ -124,13 +126,17 @@ export async function checkCodexReady(runtime: TutorRuntime, signal: AbortSignal
 }
 
 /** Blocks redirects and prevents Codex grading images from reaching a different endpoint. */
-export function codexFetch(request: Parameters<typeof fetch>[0], options?: Parameters<typeof fetch>[1]): ReturnType<typeof fetch> {
+export function codexFetch(
+	request: Parameters<typeof fetch>[0],
+	options?: Parameters<typeof fetch>[1],
+	implementation: typeof fetch = fetch,
+): ReturnType<typeof fetch> {
 	// Fetch is the SDK's outbound request boundary.
 	const url = new URL(request instanceof Request ? request.url : request);
 	if (url.href !== "https://chatgpt.com/backend-api/codex/responses") {
 		throw new TutorError("OpenAI Codex 请求地址不受支持，请检查服务设置。");
 	}
-	return fetch(request, { ...options, redirect: "error" });
+	return implementation(request, { ...options, redirect: "error" });
 }
 
 /** Converts provider outcomes into messages that can be shown without leaking response bodies. */

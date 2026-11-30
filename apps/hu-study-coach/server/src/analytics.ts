@@ -1,4 +1,5 @@
 import type { Difficulty, Exam, Subject, TrendPoint, Wrong } from "./contracts.ts";
+import { isExamMistake } from "./exam-results.ts";
 import { reviewSkillId } from "./practice.ts";
 import type { WorksheetRecord } from "./store.ts";
 
@@ -39,22 +40,27 @@ export function analyze(exams: Exam[], records: WorksheetRecord[]): { wrong: Wro
 		let comparable = 0;
 		for (const [index, question] of worksheet.questions.entries()) {
 			const item = answers.get(question.id);
-			if (!item || item.score === null) continue;
+			if (!item || item.score === null || item.wrongAnalysis?.problemIssue) continue;
 			const passed = item.score === question.maxScore;
+			const processIssue = item.wrongAnalysis?.processIssue;
 			const independent = !attempt.assisted && firstIssued.get(question.id) === worksheet.id;
 			if (independent) {
 				comparable++;
 				if (passed) {
 					correct++;
-					passes.push({ date: attempt.createdAt, subject: worksheet.subject, skillId: question.skillId,
+					if (!processIssue) passes.push({ date: attempt.createdAt, subject: worksheet.subject, skillId: question.skillId,
 						difficulty: question.difficulty });
 				}
 			}
-			if (!passed) {
+			if (!passed || processIssue) {
 				misses.push({ date: attempt.createdAt, wrong: { examId: null, worksheetId: worksheet.id,
 					itemId: question.id, subject: worksheet.subject, number: String(index + 1), prompt: question.prompt,
 					feedback: item.feedback, skillId: question.skillId, difficulty: question.difficulty,
-					errorCause: "复练未达评分点", sourcePage: null, hasScreenshot: false } });
+					errorCause: item.wrongAnalysis?.errorCause || processIssue?.explanation || "复练未达评分点",
+					questionType: item.wrongAnalysis?.questionType, causeCategory: item.wrongAnalysis?.causeCategory,
+					processIssue, answerVerdict: item.wrongAnalysis?.answerVerdict,
+					learningAdvice: item.wrongAnalysis?.learningAdvice,
+					analysisFeedback: item.wrongAnalysis?.feedback, sourcePage: null, hasScreenshot: false } });
 			}
 		}
 		if (worksheet.mode === "assessment" && comparable === worksheet.questions.length && comparable > 0) {
@@ -79,11 +85,20 @@ function originalMisses(exams: Exam[]): WrongObservation[] {
 	return exams.flatMap((exam) => {
 		if (!exam.hasPublishedResult && exam.status !== "published") return [];
 		return exam.items.flatMap((item) => {
-			if (item.verdict !== "incorrect" || item.ignored) return [];
+			if (!isExamMistake(item)) return [];
 			const sourcePage = exam.attachments.length ? item.page : null;
-			return [{ date: exam.createdAt, wrong: { examId: exam.id, worksheetId: exam.worksheetId, itemId: item.id,
+			return [{ date: item.teacherCollectedAt ?? exam.createdAt, wrong: { examId: exam.id, worksheetId: exam.worksheetId, itemId: item.id,
 				subject: exam.subject, number: item.number, prompt: item.prompt, feedback: item.feedback,
-				skillId: item.skillId, difficulty: item.difficulty, errorCause: item.errorCause,
+				skillId: item.skillId, difficulty: item.difficulty,
+				errorCause: (item.wrongAnalysis?.errorCause ?? item.errorCause) || item.processIssue?.explanation || "",
+				questionType: item.wrongAnalysis?.questionType ?? item.questionType,
+				causeCategory: item.wrongAnalysis?.causeCategory ?? item.causeCategory,
+				analysisFeedback: item.wrongAnalysis?.feedback, teacherAnalysis: item.teacherAnalysis,
+				processIssue: item.processIssue, answerVerdict: item.answerVerdict ?? (exam.source === "teacher" ? undefined : item.verdict),
+				learningAdvice: item.wrongAnalysis?.learningAdvice ?? item.learningAdvice,
+				originalResponse: item.answerSeparation === "clear" ? item.response : undefined,
+				correction: item.correction, answerSeparation: item.answerSeparation,
+				correctionVerdict: item.correctionVerdict, correctionFeedback: item.correctionFeedback,
 				sourcePage, hasScreenshot: sourcePage !== null && item.imageRegion !== undefined } }];
 		});
 	});
@@ -93,6 +108,7 @@ function reviewProgress(misses: WrongObservation[], passes: Observation[]): Wron
 	misses.sort((a, b) => b.date.localeCompare(a.date));
 	const groups = new Map<string, { latest: WrongObservation; count: number; days: Set<string> }>();
 	for (const miss of misses) {
+		if (miss.wrong.teacherAnalysis === "pending") continue;
 		const key = wrongGroup(miss.wrong);
 		const group = groups.get(key);
 		if (group) group.count++;

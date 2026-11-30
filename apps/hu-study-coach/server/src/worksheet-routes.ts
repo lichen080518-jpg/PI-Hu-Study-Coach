@@ -101,7 +101,11 @@ export function registerWorksheetRoutes(app: FastifyInstance, store: Store, auth
 			const question = questions.get(id);
 			if (!question || change.score > question.maxScore) throw new HttpError(422, "题目或分值无效。");
 		}
-		const next: Attempt = { ...record.attempt, items: record.attempt.items.map((item) => ({ ...item, ...changes.get(item.questionId) })) };
+		const next: Attempt = { ...record.attempt, items: record.attempt.items.map((item) => {
+			const change = changes.get(item.questionId);
+			if (!change || (change.score === item.score && change.feedback === item.feedback)) return item;
+			return { ...item, ...change, wrongAnalysis: undefined };
+		}) };
 		if (!store.updateAttempt(record.worksheet.id, record.attempt, next)) {
 			throw new HttpError(409, "其他终端已修改评分，请刷新重试。");
 		}

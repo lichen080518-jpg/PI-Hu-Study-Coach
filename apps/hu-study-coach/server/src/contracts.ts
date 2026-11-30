@@ -7,11 +7,22 @@ export const difficultySchema = z.enum(["basic", "standard", "transfer"]);
 export const worksheetModeSchema = z.enum(["review", "assessment"]);
 export const roleSchema = z.enum(["student", "reviewer"]);
 export const verdictSchema = z.enum(["correct", "incorrect", "uncertain"]);
+export const examSourceSchema = z.enum(["automatic", "teacher"]);
+export const wrongQuestionTypeSchema = z.enum([
+	"choice", "fill-blank", "calculation", "proof", "reading", "writing", "application", "short-answer", "other", "unknown",
+]);
+export const wrongCauseCategorySchema = z.enum(["misread", "concept", "method", "calculation", "expression", "incomplete", "unknown"]);
+export const answerSeparationSchema = z.enum(["clear", "uncertain"]);
 
 export type Subject = z.infer<typeof subjectSchema>;
 export type Difficulty = z.infer<typeof difficultySchema>;
 export type Role = z.infer<typeof roleSchema>;
 export type Verdict = z.infer<typeof verdictSchema>;
+export type ExamSource = z.infer<typeof examSourceSchema>;
+export type WrongQuestionType = z.infer<typeof wrongQuestionTypeSchema>;
+export type WrongCauseCategory = z.infer<typeof wrongCauseCategorySchema>;
+export type AnswerSeparation = z.infer<typeof answerSeparationSchema>;
+export type TeacherAnalysisStatus = "pending" | "complete";
 export type ExamStatus = "queued" | "processing" | "review" | "published" | "failed";
 export type ModelProvider = "local" | "openai-codex";
 
@@ -31,11 +42,25 @@ export const questionRegionSchema = z.strictObject({
 
 export type QuestionRegion = z.infer<typeof questionRegionSchema>;
 
+export const processIssueSchema = z.strictObject({
+	step: z.string().trim().min(1).max(500),
+	explanation: z.string().trim().min(1).max(600),
+});
+export type ProcessIssue = z.infer<typeof processIssueSchema>;
+
+export const learningAdviceSchema = z.strictObject({
+	correctApproach: z.string().trim().max(1_000),
+	checkMethod: z.string().trim().max(600),
+	practiceFocus: z.string().trim().max(300),
+}).refine(({ correctApproach, checkMethod, practiceFocus }) => Boolean(correctApproach || checkMethod || practiceFocus));
+export type LearningAdvice = z.infer<typeof learningAdviceSchema>;
+
 export const markingItemSchema = z.object({
 	number: z.string().trim().min(1).max(40),
 	prompt: z.string().trim().min(1).max(6_000),
 	response: z.string().max(8_000),
 	verdict: verdictSchema,
+	answerVerdict: verdictSchema.optional(),
 	maxScore: z.number().positive().max(1_000).nullable(),
 	score: z.number().min(0).max(1_000).nullable(),
 	referenceAnswer: z.string().max(6_000),
@@ -48,14 +73,53 @@ export const markingItemSchema = z.object({
 	difficulty: difficultySchema,
 	requiresReview: z.boolean(),
 	imageRegion: questionRegionSchema.optional(),
+	processIssue: processIssueSchema.optional(),
+	learningAdvice: learningAdviceSchema.optional(),
+	correction: z.string().max(8_000).optional(),
+	answerSeparation: answerSeparationSchema.optional(),
+	correctionVerdict: verdictSchema.optional(),
+	correctionFeedback: z.string().trim().max(600).optional(),
+	problemIssue: z.string().trim().min(1).max(600).optional(),
 });
 
 export type MarkingItem = z.infer<typeof markingItemSchema>;
-export type ExamItem = MarkingItem & { id: string; imageSource?: "manual" | "automatic"; ignored?: boolean };
+export interface WrongAnalysis {
+	questionType: WrongQuestionType;
+	causeCategory: WrongCauseCategory;
+	errorCause: string;
+	feedback: string;
+	processIssue?: ProcessIssue;
+	answerVerdict?: Verdict;
+	learningAdvice?: LearningAdvice;
+	correctionVerdict?: Verdict;
+	correctionFeedback?: string;
+	problemIssue?: string;
+}
+
+export type TeacherQuestionAnalysis = Pick<MarkingItem, "number" | "prompt" | "response" | "feedback" | "errorCause" | "skillId" | "difficulty" | "processIssue" | "learningAdvice" | "correctionVerdict" | "correctionFeedback" | "problemIssue"> & {
+	questionType: WrongQuestionType;
+	causeCategory: WrongCauseCategory;
+	correction: string;
+	answerSeparation: AnswerSeparation;
+	answerVerdict?: Verdict;
+};
+
+export type ExamItem = MarkingItem & {
+	id: string;
+	imageSource?: "manual" | "automatic";
+	ignored?: boolean;
+	questionType?: WrongQuestionType;
+	causeCategory?: WrongCauseCategory;
+	teacherAnalysis?: TeacherAnalysisStatus;
+	teacherCollectedAt?: string;
+	correction?: string;
+	answerSeparation?: AnswerSeparation;
+	wrongAnalysis?: WrongAnalysis;
+};
 export const UNRECOGNIZED_PAGE_PROMPT = "这一页未识别到可批改的题目";
 
-export type RegradeSnapshot = Pick<ExamItem, "verdict" | "score" | "maxScore">;
-export type RegradeField = "verdict" | "score" | "prompt" | "response" | "referenceAnswer";
+export type RegradeSnapshot = Pick<ExamItem, "verdict" | "answerVerdict" | "score" | "maxScore" | "processIssue">;
+export type RegradeField = "verdict" | "score" | "prompt" | "response" | "referenceAnswer" | "processIssue";
 
 export type RegradeChange = Pick<ExamItem, "page" | "number"> & { itemId: string } & (
 	| { kind: "changed"; before: RegradeSnapshot; after: RegradeSnapshot; fields: RegradeField[] }
@@ -82,6 +146,7 @@ interface ExamOverview {
 	id: string;
 	title: string;
 	subject: Subject;
+	source?: ExamSource;
 	status: ExamStatus;
 	error: string | null;
 	createdAt: string;
@@ -92,11 +157,13 @@ interface ExamOverview {
 }
 
 export interface ExamSummary extends ExamOverview {
+	source: ExamSource;
 	hasPublishedResult: boolean;
 	retryAvailable: boolean;
 	correctCount: number;
 	incorrectCount: number;
 	uncertainCount: number;
+	processIssueCount: number;
 }
 
 export interface Exam extends ExamOverview {
@@ -144,7 +211,7 @@ export interface PracticeTarget {
 	difficulty: Difficulty;
 	maxScore: number;
 	responseType: PracticeQuestion["responseType"];
-	source?: { prompt: string; errorCause: string };
+	source?: { prompt: string; errorCause: string; practiceFocus?: string; checkMethod?: string };
 	sourceKey?: string;
 	avoidPrompts?: readonly string[];
 }
@@ -168,6 +235,7 @@ export interface AttemptItem {
 	response: string;
 	score: number | null;
 	feedback: string;
+	wrongAnalysis?: WrongAnalysis;
 }
 
 export interface Attempt {
@@ -192,6 +260,19 @@ export interface Wrong {
 	mastered: boolean;
 	sourcePage: number | null;
 	hasScreenshot: boolean;
+	questionType?: WrongQuestionType;
+	causeCategory?: WrongCauseCategory;
+	teacherAnalysis?: TeacherAnalysisStatus;
+	originalResponse?: string;
+	correction?: string;
+	answerSeparation?: AnswerSeparation;
+	analysisFeedback?: string;
+	processIssue?: ProcessIssue;
+	answerVerdict?: Verdict;
+	learningAdvice?: LearningAdvice;
+	correctionVerdict?: Verdict;
+	correctionFeedback?: string;
+	problemIssue?: string;
 }
 
 export interface TrendPoint {

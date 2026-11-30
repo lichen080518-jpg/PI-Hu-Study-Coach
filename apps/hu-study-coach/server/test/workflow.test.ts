@@ -1,18 +1,30 @@
 import { strict as assert } from "node:assert";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { zstdDecompressSync } from "node:zlib";
 import sharp from "sharp";
+import undici from "undici";
 import { createTutor, type Tutor } from "../src/ai.ts";
 import { buildApp } from "../src/app.ts";
-import { type Exam, type ExamRegrade, type ExamStatus, type MarkingItem, type PracticeQuestion, UNRECOGNIZED_PAGE_PROMPT } from "../src/contracts.ts";
+import { type Attempt, type Exam, type ExamItem, type ExamRegrade, type ExamStatus, type ExamSummary, type MarkingItem, type PracticeQuestion,
+	type TrendPoint, type Worksheet, type Wrong, type WrongAnalysis,
+	UNRECOGNIZED_PAGE_PROMPT } from "../src/contracts.ts";
+import { compareRegrade } from "../src/exam-regrade.ts";
+import { prepareExamDetails, prepareExamPages } from "../src/exam-pages.ts";
+import { confirmedScore } from "../src/exam-results.ts";
+import { groundProcessIssue } from "../src/answer-evidence.ts";
 import { verifyArithmetic } from "../src/homework-arithmetic.ts";
 import { generateVerifiedPractice } from "../src/practice-generation.ts";
 import { Store } from "../src/store.ts";
+import { analyzeTeacherQuestion } from "../src/teacher-question-analysis.ts";
+import { analyzeWrongAnswer } from "../src/wrong-answer-analysis.ts";
+import { analyze } from "../src/analytics.ts";
+import { examSummary } from "../src/http.ts";
+import { readGradingTimeouts } from "../src/grading-timeouts.ts";
 
 const item: MarkingItem = {
 	number: "1", prompt: "解方程 2x=6。", response: "x=2", verdict: "incorrect", maxScore: null, score: null,
@@ -26,6 +38,11 @@ const untaggedItem: MarkingItem = {
 	response: "9", referenceAnswer: "5", feedback: "平移前后线段长度相等。", errorCause: "把平移距离加到线段原长",
 };
 const automaticRegion = { x: 100, y: 100, width: 500, height: 400 };
+const equationProcessIssue = { step: "x=6−3", explanation: "从 2x=6 到 x 时应将两边同除以 2，不能减 3。" };
+const learningAdvice = { correctApproach: "等式两边同除以 2 得 x=3。",
+	checkMethod: "把 x=3 代入原式，核对 2×3=6。", practiceFocus: "对等式两边实施同一种运算。" };
+const correctAnswerWithProcessIssue = { ...item, response: "2x=6\nx=6−3\nx=3", verdict: "correct" as const,
+	processIssue: equationProcessIssue };
 const geometryVariant = {
 	prompt: "把长 7 cm 的线段 PQ 向上平移 3 cm。平移后线段长多少厘米？只填数值。",
 	answer: "7", solution: "平移只改变位置，不改变线段长度，长度仍是 7 cm。",
@@ -52,9 +69,13 @@ const tutor: Tutor = {
 	async generatePractice({ subject, mode, targets }) {
 		assert.equal(subject, "math");
 		if (mode === "review") {
-			assert.deepEqual(targets.map(({ source }) => source), [
+			assert.deepEqual(targets.map(({ source }) => ({ prompt: source?.prompt, errorCause: source?.errorCause })), [
 				{ prompt: untaggedItem.prompt, errorCause: untaggedItem.errorCause },
 			]);
+			if (targets[0].source?.practiceFocus) {
+				assert.equal(targets[0].source.practiceFocus, learningAdvice.practiceFocus);
+				assert.equal(targets[0].source.checkMethod, learningAdvice.checkMethod);
+			}
 		} else {
 			assert.ok(targets.every(({ source }) => source === undefined));
 			assert.deepEqual(targets.map(({ skillId }) => skillId), [...assessmentExamples.keys()]);
@@ -85,8 +106,141 @@ test("a clear arithmetic answer is checked independently of the model verdict", 
 	assert.equal(correct.score, null);
 });
 
+test("regrading reports a new process error and a correct answer can have partial credit", () => {
+	const previous: ExamItem = { ...correctAnswerWithProcessIssue, id: randomUUID(), processIssue: undefined };
+	const fresh: ExamItem = { ...previous, id: randomUUID(), processIssue: equationProcessIssue };
+	const report = compareRegrade([previous], [fresh]);
+	assert.deepEqual(report.items.map(({ id }) => id), [previous.id]);
+	assert.deepEqual(report.changes, [{ kind: "changed", itemId: previous.id, page: previous.page, number: previous.number,
+		before: { verdict: "correct", score: null, maxScore: null, processIssue: undefined },
+		after: { verdict: "correct", score: null, maxScore: null, processIssue: equationProcessIssue }, fields: ["processIssue"] }]);
+	assert.equal(confirmedScore({ ...fresh, maxScore: 2, score: 1 }), 1);
+	assert.equal(confirmedScore({ ...fresh, maxScore: 2, score: null }), null);
+});
+
+test("repeated printed question numbers preserve both identities across regrading", () => {
+	const first: ExamItem = { ...item, id: randomUUID(), number: "5", prompt: "分解因式 a²−1。", response: "(a+1)(a−1)" };
+	const second: ExamItem = { ...item, id: randomUUID(), number: "5", prompt: "计算电梯从负二层到四层移动几层。" };
+	const compared = compareRegrade([first, second], [
+		{ ...first, id: randomUUID(), verdict: "correct" }, { ...second, id: randomUUID(), verdict: "correct" },
+	]);
+	assert.deepEqual(compared.items.map(({ id }) => id), [first.id, second.id]);
+	assert.equal(compared.retainedItemCount, 0);
+	assert.equal(compared.items.length, 2);
+});
+
+test("process evidence preserves exponents and excludes correction notes", () => {
+	const process = { step: "a2−b2", explanation: "不能把它当作平方差。" };
+	assert.equal(groundProcessIssue(process, "a²−b²"), undefined);
+	assert.deepEqual(groundProcessIssue({ ...process, step: "a²−b²" }, "a²−b²"), { ...process, step: "a²−b²" });
+	assert.equal(groundProcessIssue(process, "a²−b²\n蓝笔订正：a2−b2"), undefined);
+});
+
+test("question details retain source resolution before cropping", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "hu-detail-test-"));
+	try {
+		const path = join(directory, "page.png");
+		await sharp({ create: { width: 3_000, height: 4_000, channels: 3, background: "white" } }).png().toFile(path);
+		const attachments = [{ id: randomUUID(), path, name: "page.png", mimeType: "image/png" }];
+		const [overview] = await prepareExamPages(attachments, AbortSignal.timeout(10_000));
+		const [detail] = await prepareExamDetails(attachments, 1, [automaticRegion], AbortSignal.timeout(10_000));
+		const page = await sharp(Buffer.from(overview.data, "base64")).metadata();
+		const crop = await sharp(Buffer.from(detail.data, "base64")).metadata();
+		assert.equal(page.height, 2_300);
+		assert.equal(crop.width, 1_500);
+		assert.equal(crop.height, 1_600);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("teacher question analysis uses separated original work as evidence for the error", async () => {
+	const input = { subject: "math" as const, image: { type: "image" as const, mimeType: "image/jpeg", data: "" } };
+	const result = {
+		number: item.number, prompt: item.prompt, promptReadable: true,
+		response: "x=2", correction: "x=3", correctionVerdict: "correct", correctionFeedback: "2×3=6。",
+		answerSeparation: "clear", answerState: "present",
+		teacherNote: "", causeEvidence: "x=2", feedback: item.feedback, errorCause: item.errorCause, learningAdvice,
+		causeCategory: "calculation", questionType: "calculation", skillId: item.skillId, difficulty: item.difficulty,
+	};
+	const diagnosed = await analyzeTeacherQuestion(input, async () => JSON.stringify(result));
+	assert.equal(diagnosed.response, "x=2");
+	assert.equal(diagnosed.correction, "x=3");
+	assert.equal(diagnosed.correctionVerdict, "correct");
+	assert.equal(diagnosed.answerSeparation, "clear");
+	assert.equal(diagnosed.causeCategory, "calculation");
+	assert.equal(diagnosed.errorCause, item.errorCause);
+	assert.deepEqual(diagnosed.learningAdvice, learningAdvice);
+	const correctionOnly = await analyzeTeacherQuestion(input, async () => JSON.stringify({ ...result, causeEvidence: "x=3" }));
+	assert.equal(correctionOnly.causeCategory, "unknown");
+	assert.equal(correctionOnly.errorCause, "");
+	const ambiguous = await analyzeTeacherQuestion(input, async () => JSON.stringify({ ...result, answerSeparation: "uncertain" }));
+	assert.equal(ambiguous.answerSeparation, "uncertain");
+	assert.equal(ambiguous.response, "");
+	assert.equal(ambiguous.causeCategory, "unknown");
+	assert.equal(ambiguous.errorCause, "");
+	assert.equal(ambiguous.learningAdvice?.practiceFocus, "");
+	const processDraft = { ...result, response: correctAnswerWithProcessIssue.response, answerVerdict: "correct",
+		processIssue: equationProcessIssue, causeEvidence: equationProcessIssue.step };
+	const process = await analyzeTeacherQuestion(input, async () => JSON.stringify(processDraft));
+	assert.equal(process.answerVerdict, "correct");
+	assert.deepEqual(process.processIssue, equationProcessIssue);
+	const correctedStep = await analyzeTeacherQuestion(input, async () => JSON.stringify({
+		...processDraft, response: "x=3", correction: equationProcessIssue.step,
+	}));
+	assert.equal(correctedStep.processIssue, undefined);
+	const stillWrong = await analyzeTeacherQuestion(input, async () => JSON.stringify({ ...result,
+		correction: "x=4", correctionVerdict: "incorrect", correctionFeedback: "代回得到 8≠6。" }));
+	assert.equal(stillWrong.response, "x=2");
+	assert.equal(stillWrong.correctionVerdict, "incorrect");
+	assert.equal(stillWrong.correctionFeedback, "代回得到 8≠6。");
+	const flawedPrompt = "单选题：以下哪个是因式分解？A. 4a+2=2(2a+1)；B. a²−1=(a+1)(a−1)。";
+	const flawed = await analyzeTeacherQuestion(input, async () => JSON.stringify({ ...result,
+		prompt: flawedPrompt, response: "B", correction: "", problemIssue: "A、B 两项均是因式分解，不能唯一单选。",
+		problemEvidence: "A. 4a+2=2(2a+1)；B. a²−1=(a+1)(a−1)。" }));
+	assert.ok(flawed.problemIssue);
+	assert.equal(flawed.errorCause, "");
+	assert.equal(flawed.learningAdvice?.practiceFocus, "");
+});
+
+test("text reanalysis distinguishes a wrong correction and confirmed paper faults from child errors", async () => {
+	const input = { subject: "math" as const, prompt: item.prompt, response: "x=2", referenceAnswer: "x=3",
+		rubric: "", feedback: "", correction: "x=4", answerSeparation: "clear" as const };
+	const result = { questionType: "calculation", causeCategory: "calculation", errorCause: item.errorCause,
+		feedback: item.feedback, causeEvidence: { source: "response", quote: "x=2" }, learningAdvice,
+		correctionVerdict: "incorrect", correctionFeedback: "代回原式得到 8≠6。" };
+	const diagnosed = await analyzeWrongAnswer(input, async (_instructions, data) => {
+		assert.equal(JSON.parse(data).correction, "x=4");
+		return JSON.stringify(result);
+	});
+	assert.equal(diagnosed.correctionVerdict, "incorrect");
+	assert.equal(diagnosed.errorCause, item.errorCause);
+	const ungrounded = await analyzeWrongAnswer(input, async () => JSON.stringify({
+		...result, problemIssue: "题面有问题", problemEvidence: "图中根本没有的条件",
+	}));
+	assert.equal(ungrounded.problemIssue, undefined);
+	const now = new Date().toISOString();
+	const faultyExam: Exam = { id: randomUUID(), title: "题面问题", subject: "math", status: "published", error: null,
+		createdAt: now, updatedAt: now, obtained: null, possible: null, worksheetId: null, revision: 1,
+		referenceText: "", attachments: [], items: [{ ...item, id: randomUUID(), problemIssue: "两项均可成立。" }] };
+	assert.deepEqual(analyze([faultyExam], []).wrong, []);
+	assert.equal(examSummary(faultyExam).incorrectCount, 0);
+	assert.equal(examSummary(faultyExam).uncertainCount, 1);
+	const assessment: Worksheet = { id: randomUUID(), subject: "math", title: "待核短测", createdAt: now,
+		mode: "assessment", uncoveredSkillIds: [], questions: [{
+			id: randomUUID(), familyId: "math/standard", skillId: "math.linear-equation", difficulty: "standard",
+			prompt: "不成立的唯一答案要求", acceptedAnswers: [], solution: "", rubric: "", maxScore: 1, responseType: "review",
+		}] };
+	const invalidAssessment = analyze([], [{ worksheet: assessment, attempt: { createdAt: now, assisted: false,
+		items: [{ questionId: assessment.questions[0].id, response: "B", score: 0, feedback: "",
+			wrongAnalysis: { questionType: "choice", causeCategory: "unknown", errorCause: "", feedback: "",
+				problemIssue: "两个选项均成立。" } }] } }]);
+	assert.deepEqual(invalidAssessment, { wrong: [], trend: [] });
+});
+
 test("practice verification sees the question without the draft answer and rejects a disagreement", async () => {
-	const source = { prompt: untaggedItem.prompt, errorCause: untaggedItem.errorCause, response: untaggedItem.response };
+	const source = { prompt: untaggedItem.prompt, errorCause: untaggedItem.errorCause, response: untaggedItem.response,
+		practiceFocus: "保留分母的整个和式再约分。", checkMethod: "代入一个使原分母非零的数检查。" };
 	const payloads: string[] = [];
 	const generated = generateVerifiedPractice({ subject: "math", mode: "review", targets: [{
 		id: "private-target", skillId: "math.private-skill", difficulty: "standard", maxScore: 1, responseType: "exact", source,
@@ -99,7 +253,7 @@ test("practice verification sees the question without the draft answer and rejec
 	});
 	await assert.rejects(generated, /答案未通过独立核验/);
 	const target = { targetId: "1", difficulty: "standard", maxScore: 1, grading: "固定答案",
-		source: { prompt: source.prompt, errorCause: source.errorCause } };
+		source: { prompt: source.prompt, errorCause: source.errorCause, practiceFocus: source.practiceFocus, checkMethod: source.checkMethod } };
 	assert.deepEqual(payloads.map((payload) => JSON.parse(payload)), [
 		{ subject: "数学", worksheetType: "错题复练", targets: [target] },
 		{ subject: "数学", worksheetType: "错题复练", targets: [{ ...target, question: geometryVariant.prompt }] },
@@ -144,18 +298,71 @@ test("configured reasoning level is sent in the Codex request", async (context) 
 	assert.deepEqual(observed, ["high"]);
 });
 
-test("each grading page has six minutes within the whole-paper deadline", async (context) => {
+test("math grading independently rereads duplicate-number questions and preserves uncertainty on review failure", async (context) => {
+	const directory = await mkdtemp(join(tmpdir(), "hu-independent-grading-test-"));
+	const path = join(directory, "page.png");
+	const recognized = [
+		{ ...item, number: "5", answerState: "present", feedback: "FIRST_PASS_PRIVATE", imageRegion: automaticRegion },
+		{ ...untaggedItem, number: "5", answerState: "present" },
+	];
+	const verified = [
+		{ ...recognized[0], response: "x=3", verdict: "correct", feedback: "最终答案正确。", errorCause: "", learningAdvice },
+		{ ...recognized[1], feedback: "平移保持长度。" },
+	];
+	let calls = 0;
+	let rejectReview = false;
+	context.mock.method(undici, "fetch", async (...args: Parameters<typeof undici.fetch>) => {
+		const request = new undici.Request(...args);
+		assert.equal(request.url, "http://127.0.0.1:11434/v1/chat/completions");
+		const review = ++calls % 2 === 0;
+		const body = await request.text();
+		if (review) assert.doesNotMatch(body, /FIRST_PASS_PRIVATE/);
+		if (review && rejectReview) return new undici.Response('{"error":{"message":"synthetic unavailable"}}', { status: 503 });
+		const content = JSON.stringify({ items: review ? verified : recognized });
+		const chunk = JSON.stringify({ choices: [{ delta: { content }, finish_reason: "stop" }] });
+		return new undici.Response(`data: ${chunk}\n\ndata: [DONE]\n\n`, { headers: { "Content-Type": "text/event-stream" } });
+	});
+	try {
+		await writeFile(path, await sharp({ create: { width: 100, height: 100, channels: 3, background: "white" } }).png().toBuffer());
+		const model = createTutor({ TUTOR_MODEL: "test-local", TUTOR_MODEL_VISION: "1", TUTOR_MODEL_STRUCTURED_GRADING: "1" });
+		const input = { subject: "math" as const, title: "", referenceText: "",
+			attachments: [{ id: randomUUID(), name: "page.png", mimeType: "image/png", path }] };
+		const checked = await model.mark(input, AbortSignal.timeout(10_000));
+		assert.equal(calls, 2);
+		assert.deepEqual(checked.map(({ number }) => number), ["5", "5"]);
+		assert.equal(checked[0].verdict, "correct");
+		assert.equal(checked[0].response, "x=3");
+		assert.deepEqual(checked[0].learningAdvice, learningAdvice);
+		rejectReview = true;
+		const unresolved = await model.mark(input, AbortSignal.timeout(10_000));
+		assert.equal(calls, 4);
+		assert.equal(unresolved.length, 2);
+		assert.ok(unresolved.every(({ verdict, requiresReview, score, processIssue }) =>
+			verdict === "uncertain" && requiresReview && score === null && processIssue === undefined));
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("whole-paper budget accommodates renewable image requests and their retry allowance", async (context) => {
 	const directory = await mkdtemp(join(tmpdir(), "hu-grading-timeout-test-"));
 	const env = { TUTOR_DATA_DIR: directory, TUTOR_REVIEWER_PASSCODE: "test-reviewer-123",
 		TUTOR_STUDENT_PASSCODE: "test-student-123", TUTOR_WEEKLY_ENABLED: "0", TUTOR_MODEL: "test-local",
 		TUTOR_MODEL_VISION: "1", TUTOR_MODEL_STRUCTURED_GRADING: "1" };
 	const app = await buildApp({ env, logger: false });
 	const timeout = context.mock.method(AbortSignal, "timeout");
-	const content = JSON.stringify({ items: [{ ...item, answerState: "present" }] });
-	const chunk = JSON.stringify({ choices: [{ delta: { content }, finish_reason: "stop" }] });
-	const model = context.mock.method(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
-		assert.equal(new Request(...args).url, "http://127.0.0.1:11434/v1/chat/completions");
-		return new Response(`data: ${chunk}\n\ndata: [DONE]\n\n`, { headers: { "Content-Type": "text/event-stream" } });
+	const modelItems = [
+		{ ...item, answerState: "present" },
+		{ ...correctAnswerWithProcessIssue, number: "2", answerState: "present", imageRegion: automaticRegion },
+		{ ...correctAnswerWithProcessIssue, number: "3", answerState: "present", response: "x=3\n订正：x=6−3" },
+	];
+	let modelCalls = 0;
+	const model = context.mock.method(undici, "fetch", async (...args: Parameters<typeof undici.fetch>) => {
+		assert.equal(new undici.Request(...args).url, "http://127.0.0.1:11434/v1/chat/completions");
+		const page = Math.floor(modelCalls++ / 2) + 1;
+		const content = JSON.stringify({ items: modelItems.map((entry) => ({ ...entry, page })) });
+		const chunk = JSON.stringify({ choices: [{ delta: { content }, finish_reason: "stop" }] });
+		return new undici.Response(`data: ${chunk}\n\ndata: [DONE]\n\n`, { headers: { "Content-Type": "text/event-stream" } });
 	});
 	try {
 		const login = await app.inject({ method: "POST", url: "/api/login",
@@ -170,9 +377,22 @@ test("each grading page has six minutes within the whole-paper deadline", async 
 		assert.equal(uploaded.statusCode, 202, uploaded.body);
 		const url = `/api/exams/${uploaded.json<Exam>().id}`;
 		const graded = await waitForPublished(async () => (await app.inject({ url, headers })).json<Exam>());
-		assert.deepEqual(graded.items.map(({ page }) => page), [1, 2]);
-		assert.equal(model.mock.callCount(), 2);
-		assert.deepEqual(timeout.mock.calls.map(({ arguments: [ms] }) => ms), [840_000, 360_000, 360_000]);
+		assert.equal(model.mock.callCount(), 4);
+		const requestBudget = readGradingTimeouts(env).maxDurationMs * 2 + 1_000;
+		assert.ok(timeout.mock.calls.some(({ arguments: [ms] }) => ms === requestBudget * 4 + 120_000));
+		assert.ok(timeout.mock.calls.every(({ arguments: [ms] }) => ms !== 360_000));
+		assert.deepEqual(graded.items.map(({ page }) => page), [1, 1, 1, 2, 2, 2]);
+		const processOnlyMistakes = graded.items.filter(({ verdict, processIssue }) => verdict === "correct" && processIssue);
+		assert.deepEqual(processOnlyMistakes.map(({ number, processIssue }) => ({ number, processIssue })), [
+			{ number: "2", processIssue: equationProcessIssue }, { number: "2", processIssue: equationProcessIssue },
+		]);
+		assert.ok(processOnlyMistakes.every(({ score, maxScore }) => score === null && maxScore === null));
+		const dashboard = (await app.inject({ url: "/api/dashboard", headers })).json<{ wrong: Wrong[]; exams: ExamSummary[] }>();
+		assert.equal(dashboard.exams[0].processIssueCount, 2);
+		assert.deepEqual(dashboard.wrong.filter(({ answerVerdict }) => answerVerdict === "correct").map(({ itemId }) => itemId),
+			processOnlyMistakes.map(({ id }) => id));
+		const source = await app.inject({ url: `${url}/items/${processOnlyMistakes[0].id}/image`, headers });
+		assert.equal(source.statusCode, 200);
 	} finally {
 		await app.close();
 		await rm(directory, { recursive: true, force: true });
@@ -211,6 +431,7 @@ test("unscored homework is automatically marked and only confirmed incorrect wor
 		const readExam = async (path: string) => (await app.inject({ url: path, headers: student })).json<Exam>();
 		const marked = await waitForPublished(() => readExam(base));
 		assert.deepEqual(marked.items.map(({ verdict }) => verdict), ["incorrect", "correct", "uncertain"]);
+		assert.equal((await app.inject({ url: `/api/teacher-papers/${id}`, headers: student })).statusCode, 404);
 		assert.equal(marked.obtained, null);
 		assert.equal(marked.possible, null);
 		assert.ok(marked.items.every(({ score, maxScore }) => score === null && maxScore === null));
@@ -234,6 +455,7 @@ test("unscored homework is automatically marked and only confirmed incorrect wor
 		assert.deepEqual({ width, height }, { width: 15, height: 12 });
 		assert.equal(dashboard.json().wrong[0].skillId, null);
 		assert.equal(dashboard.json().exams.length, 1);
+		assert.deepEqual(dashboard.json().teacherPapers, []);
 		assert.equal(dashboard.json().exams[0].correctCount, 1);
 		assert.equal(dashboard.json().exams[0].incorrectCount, 1);
 		assert.equal(dashboard.json().exams[0].uncertainCount, 1);
@@ -312,7 +534,7 @@ test("unscored homework is automatically marked and only confirmed incorrect wor
 		assert.equal(download.headers["content-type"], "application/pdf");
 		assert.equal(download.headers["content-disposition"], `attachment; filename*=UTF-8''${encodeURIComponent(`${paperTitle}.pdf`)}`);
 		assert.equal(download.rawPayload.subarray(0, 5).toString(), "%PDF-");
-		const paperForm = uploadForm([image], paperId);
+		const paperForm = uploadForm([image], { worksheetId: paperId });
 		const paperUpload = await app.inject({ method: "POST", url: "/api/exams", payload: paperForm.payload,
 			headers: { ...student, "content-type": paperForm.type } });
 		assert.equal(paperUpload.statusCode, 202, paperUpload.body);
@@ -549,6 +771,224 @@ test("reviewer can ignore and restore a wrong answer without changing its grade"
 	}
 });
 
+test("teacher-marked papers use a separate collection and share the wrong book without regrading", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "hu-teacher-paper-test-"));
+	const env = { TUTOR_DATA_DIR: directory, TUTOR_REVIEWER_PASSCODE: "test-reviewer-123",
+		TUTOR_STUDENT_PASSCODE: "test-student-123", TUTOR_WEEKLY_ENABLED: "0", TUTOR_CODEX_AUTH_FILE: join(directory, "auth.json") };
+	let markCalls = 0;
+	let analyzeCalls = 0;
+	const correction = "5 cm";
+	const refreshedCorrection = "5 cm，平移不改变线段长度。";
+	const app = await buildApp({ env, logger: false, tutor: {
+		...tutor,
+		async mark() { markCalls++; return []; },
+		async analyzeTeacherQuestion({ subject, image }) {
+			assert.equal(subject, "math");
+			assert.equal(image.mimeType, "image/jpeg");
+			const { width, height } = await sharp(Buffer.from(image.data, "base64")).metadata();
+			assert.deepEqual({ width, height }, { width: 50, height: 32 });
+			analyzeCalls++;
+			return { ...untaggedItem, prompt: analyzeCalls === 1 ? "" : untaggedItem.prompt,
+				questionType: "short-answer", causeCategory: "concept", answerSeparation: "clear",
+				correction: analyzeCalls === 3 ? refreshedCorrection : correction, learningAdvice };
+		},
+	} });
+	try {
+		const login = await app.inject({ method: "POST", url: "/api/login",
+			payload: { role: "student", passcode: env.TUTOR_STUDENT_PASSCODE } });
+		assert.equal(login.statusCode, 200);
+		const { name, value } = login.cookies[0];
+		const headers = { cookie: `${name}=${value}` };
+		const image = await sharp({ create: { width: 100, height: 80, channels: 3, background: "white" } }).png().toBuffer();
+		const staleForm = uploadForm([image], { source: "teacher" });
+		const rejected = await app.inject({ method: "POST", url: "/api/exams", payload: staleForm.payload,
+			headers: { ...headers, "content-type": staleForm.type } });
+		assert.equal(rejected.statusCode, 409, rejected.body);
+		const form = uploadForm([image]);
+		const uploaded = await app.inject({ method: "POST", url: "/api/teacher-papers", payload: form.payload,
+			headers: { ...headers, "content-type": form.type } });
+		assert.equal(uploaded.statusCode, 202, uploaded.body);
+		const { id, source, status } = uploaded.json<ExamSummary>();
+		assert.equal(source, "teacher");
+		assert.equal(status, "published");
+		const base = `/api/teacher-papers/${id}`;
+		const detail = await app.inject({ url: base, headers });
+		assert.equal(detail.statusCode, 200, detail.body);
+		const paper = detail.json<Exam>();
+		assert.equal(paper.id, id);
+		assert.equal(paper.source, "teacher");
+		assert.equal(paper.attachments.length, 1);
+		assert.equal((await app.inject({ url: base })).statusCode, 401);
+		const page = await app.inject({ url: `${base}/pages/1`, headers });
+		assert.equal(page.statusCode, 200);
+		assert.equal(page.headers["content-type"], "image/jpeg");
+		assert.equal((await app.inject({ url: `${base}/pages/1` })).statusCode, 401);
+		const payload = { page: 1, region: automaticRegion, requestId: randomUUID() };
+		const add = () => app.inject({ method: "POST", url: `${base}/items`, headers, payload });
+		const saved = await add();
+		assert.equal(saved.statusCode, 201, saved.body);
+		const { item: captured } = saved.json<{ item: ExamItem }>();
+		assert.equal((await add()).json<{ item: ExamItem }>().item.id, captured.id);
+		assert.equal(captured.verdict, "incorrect");
+		assert.equal(captured.score, null);
+		assert.equal(captured.maxScore, null);
+		assert.equal(captured.teacherAnalysis, "pending");
+		const dashboard = async () => (await app.inject({ url: "/api/dashboard", headers }))
+			.json<{ exams: ExamSummary[]; teacherPapers: ExamSummary[]; wrong: Wrong[] }>();
+		const pending = await dashboard();
+		assert.deepEqual(pending.exams, []);
+		assert.deepEqual(pending.teacherPapers.map((paper) => paper.id), [id]);
+		assert.deepEqual(pending.wrong.map(({ itemId, hasScreenshot }) => ({ itemId, hasScreenshot })),
+			[{ itemId: captured.id, hasScreenshot: true }]);
+		const review = () => app.inject({ method: "POST", url: "/api/worksheets", headers, payload: {
+			subject: "math", mode: "review", wrongIds: [`${id}:${captured.id}`],
+		} });
+		assert.equal((await review()).statusCode, 422);
+		const address = await app.listen({ host: "127.0.0.1", port: 0 });
+		const analysis = (options: { reanalyze?: boolean } = {}) => fetch(`${address}${base}/items/${captured.id}/analysis`, { method: "PUT",
+			headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(options) });
+		const unreadable = await analysis();
+		assert.equal(unreadable.status, 422, await unreadable.text());
+		assert.equal((await dashboard()).wrong[0].teacherAnalysis, "pending");
+		const analyzed = await analysis();
+		assert.equal(analyzed.status, 200, await analyzed.text());
+		const [record] = (await dashboard()).wrong;
+		assert.equal(record.teacherAnalysis, "complete");
+		assert.equal(record.questionType, "short-answer");
+		assert.equal(record.causeCategory, "concept");
+		assert.equal(record.errorCause, untaggedItem.errorCause);
+		assert.equal(record.originalResponse, untaggedItem.response);
+		assert.equal(record.correction, correction);
+		assert.equal(record.answerSeparation, "clear");
+		assert.deepEqual(record.learningAdvice, learningAdvice);
+		const readTeacherPaper = async () => (await app.inject({ url: base, headers })).json<Exam>();
+		const [original] = (await readTeacherPaper()).items;
+		assert.equal(original.response, untaggedItem.response);
+		assert.equal(original.correction, correction);
+		assert.equal(original.answerSeparation, "clear");
+		const repeated = await analysis();
+		assert.equal(repeated.status, 200, await repeated.text());
+		assert.equal(analyzeCalls, 2);
+		const refreshed = await analysis({ reanalyze: true });
+		assert.equal(refreshed.status, 200, await refreshed.text());
+		assert.deepEqual((await readTeacherPaper()).items, [{ ...original, correction: refreshedCorrection }]);
+		assert.equal((await dashboard()).wrong[0].correction, refreshedCorrection);
+		const screenshot = await app.inject({ url: `/api/exams/${id}/items/${captured.id}/image`, headers });
+		assert.equal(screenshot.statusCode, 200);
+		assert.equal((await review()).statusCode, 201);
+		assert.equal(markCalls, 0);
+		assert.equal(analyzeCalls, 3);
+	} finally {
+		await app.close();
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("wrong book analysis updates classifications without changing exams or worksheet scores", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "hu-wrong-analysis-test-"));
+	const env = { TUTOR_DATA_DIR: directory, TUTOR_REVIEWER_PASSCODE: "test-reviewer-123", TUTOR_STUDENT_PASSCODE: "test-student-123",
+		TUTOR_WEEKLY_ENABLED: "0", TUTOR_CODEX_AUTH_FILE: join(directory, "auth.json") };
+	const now = new Date().toISOString();
+	const exam: Exam = { id: randomUUID(), title: "已批改原卷", subject: "math", status: "review", error: null,
+		createdAt: now, updatedAt: now, obtained: null, possible: null, worksheetId: null,
+		revision: 0, referenceText: "", attachments: [], items: [] };
+	const examWrong: ExamItem = { ...correctAnswerWithProcessIssue, id: randomUUID(), score: 1, maxScore: 2 };
+	const ignoredWrong: ExamItem = { ...examWrong, id: randomUUID(), number: "2", ignored: true };
+	const legacyWrong: ExamItem = { ...examWrong, id: randomUUID(), number: "3", verdict: "incorrect", score: 0, processIssue: undefined };
+	const question: PracticeQuestion = { id: "a".repeat(64), familyId: "math/standard", skillId: "math.signed-numbers",
+		difficulty: "standard", prompt: "计算 (−4) × 3 + 7。", acceptedAnswers: ["-5"], solution: "−12 + 7 = −5。",
+		maxScore: 1, rubric: "答案正确得 1 分。", responseType: "exact" };
+	const worksheet: Worksheet = { id: randomUUID(), subject: "math", title: "已完成短测", createdAt: now,
+		mode: "assessment", questions: [question], uncoveredSkillIds: [] };
+	const attempt: Attempt = { createdAt: now, assisted: false,
+		items: [{ questionId: question.id, response: "19", score: 0, feedback: question.solution }] };
+	const analysis: WrongAnalysis = { questionType: "calculation", causeCategory: "calculation",
+		errorCause: "运算结果与评分依据不符。", feedback: "逐步复算并代回核对。", learningAdvice };
+	const inputs: string[] = [];
+	let unavailable = false;
+	let reportProblem = false;
+	const app = await buildApp({ env, logger: false, tutor: { ...tutor, async analyzeWrongAnswer({ subject, response, verdict }) {
+		assert.equal(subject, "math");
+		if (unavailable) throw new Error("Simulated provider error");
+		inputs.push(response);
+		if (reportProblem) return { ...analysis, problemIssue: "已识别的题面条件存在矛盾。" };
+		return verdict === undefined ? { ...analysis, answerVerdict: "correct", processIssue: equationProcessIssue } : analysis;
+	} } });
+	try {
+		const store = new Store(join(directory, "study.sqlite"));
+		try {
+			assert.ok(store.createExam(exam, randomUUID()));
+			assert.ok(store.saveGrade(exam, { status: "published", items: [examWrong, ignoredWrong, legacyWrong], referenceText: "", obtained: 2, possible: 6 }));
+			assert.ok(store.addWorksheet(worksheet, null));
+			assert.ok(store.submitAttempt(worksheet.id, attempt));
+		} finally {
+			store.close();
+		}
+		const login = await app.inject({ method: "POST", url: "/api/login", payload: { role: "student", passcode: env.TUTOR_STUDENT_PASSCODE } });
+		assert.equal(login.statusCode, 200);
+		const { name, value } = login.cookies[0];
+		const headers = { cookie: `${name}=${value}` };
+		const url = "/api/wrong-answers/analysis";
+		const examPayload = { source: "exam", sourceId: exam.id, itemId: examWrong.id };
+		assert.equal((await app.inject({ method: "POST", url, payload: examPayload })).statusCode, 401);
+		assert.equal((await app.inject({ method: "POST", url, headers, payload: { ...examPayload, itemId: ignoredWrong.id } })).statusCode, 404);
+		const dashboard = async () => (await app.inject({ url: "/api/dashboard", headers })).json<{ wrong: Wrong[]; trend: TrendPoint[] }>();
+		const before = await dashboard();
+		const address = await app.listen({ host: "127.0.0.1", port: 0 });
+		const analyze = (payload: typeof examPayload) => fetch(`${address}${url}`, { method: "POST",
+			headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+		for (const payload of [examPayload, { ...examPayload, itemId: legacyWrong.id },
+			{ source: "worksheet", sourceId: worksheet.id, itemId: question.id }]) {
+			const result = await analyze(payload);
+			assert.equal(result.status, 200, await result.text());
+		}
+		assert.deepEqual(inputs, [examWrong.response, legacyWrong.response, attempt.items[0].response]);
+		const after = await dashboard();
+		assert.deepEqual(after.trend, before.trend);
+		assert.deepEqual(after.wrong.map(({ itemId, questionType, causeCategory, analysisFeedback }) =>
+			({ itemId, questionType, causeCategory, analysisFeedback })), before.wrong.map(({ itemId }) =>
+			({ itemId, questionType: analysis.questionType, causeCategory: analysis.causeCategory, analysisFeedback: analysis.feedback })));
+		const savedExam = (await app.inject({ url: `/api/exams/${exam.id}`, headers })).json<Exam>();
+		assert.equal(savedExam.obtained, 2);
+		assert.equal(savedExam.possible, 6);
+		assert.deepEqual(savedExam.items, [{ ...examWrong, wrongAnalysis: analysis, learningAdvice }, ignoredWrong,
+			{ ...legacyWrong, wrongAnalysis: analysis, answerVerdict: "correct", processIssue: equationProcessIssue, learningAdvice }]);
+		assert.equal(after.wrong.find(({ itemId }) => itemId === legacyWrong.id)?.answerVerdict, "correct");
+		assert.ok(after.wrong.every((entry) => entry.learningAdvice?.practiceFocus === learningAdvice.practiceFocus));
+		const { attempt: savedAttempt } = (await app.inject({ url: `/api/worksheets/${worksheet.id}`, headers })).json<{ attempt: Attempt }>();
+		assert.deepEqual(savedAttempt.items.map(({ response, score, feedback }) => ({ response, score, feedback })),
+			[{ response: "19", score: 0, feedback: question.solution }]);
+		unavailable = true;
+		const failed = await analyze(examPayload);
+		assert.equal(failed.status, 502, await failed.text());
+		assert.deepEqual((await dashboard()).wrong, after.wrong);
+
+		const reviewer = await app.inject({ method: "POST", url: "/api/login",
+			payload: { role: "reviewer", passcode: env.TUTOR_REVIEWER_PASSCODE } });
+		assert.equal(reviewer.statusCode, 200);
+		const reviewerCookie = reviewer.cookies[0];
+		const updatedGrade = await app.inject({ method: "PUT", url: `/api/worksheets/${worksheet.id}/attempts/grade`,
+			headers: { cookie: `${reviewerCookie.name}=${reviewerCookie.value}` },
+			payload: { items: [{ questionId: question.id, score: 0, feedback: "请核对乘法步骤。" }] } });
+		assert.equal(updatedGrade.statusCode, 200);
+		assert.equal((await dashboard()).wrong.find(({ itemId }) => itemId === question.id)?.analysisFeedback, undefined);
+		unavailable = false;
+		reportProblem = true;
+		const problem = await analyze({ ...examPayload, itemId: legacyWrong.id });
+		assert.equal(problem.status, 200, await problem.text());
+		assert.equal((await dashboard()).wrong.some(({ itemId }) => itemId === legacyWrong.id), false);
+		const latestExam = (await app.inject({ url: `/api/exams/${exam.id}`, headers })).json<Exam>();
+		const reviewerOverridesProblem = await app.inject({ method: "PUT", url: `/api/exams/${exam.id}/grade`,
+			headers: { cookie: `${reviewerCookie.name}=${reviewerCookie.value}` },
+			payload: { revision: latestExam.revision, items: [{ id: legacyWrong.id, verdict: "incorrect" }] } });
+		assert.equal(reviewerOverridesProblem.statusCode, 200);
+		assert.equal((await dashboard()).wrong.some(({ itemId }) => itemId === legacyWrong.id), true);
+	} finally {
+		await app.close();
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
 test("an incomplete model result is never published and generation can be retried", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "hu-generation-test-"));
 	const env = { TUTOR_DATA_DIR: directory, TUTOR_REVIEWER_PASSCODE: "test-reviewer-123",
@@ -679,11 +1119,9 @@ test("due weekly worksheet is generated once across a service restart", async ()
 	}
 });
 
-function uploadForm(images: Buffer[], worksheetId?: string): { payload: Buffer; type: string } {
+function uploadForm(images: Buffer[], fields: Record<string, string> = {}): { payload: Buffer; type: string } {
 	const boundary = `form-${randomUUID()}`;
-	const fields = { subject: "math", title: "数学批改样例",
-		...(worksheetId ? { worksheetId } : {}) };
-	const text = Object.entries(fields).map(([key, value]) =>
+	const text = Object.entries({ subject: "math", title: "数学批改样例", ...fields }).map(([key, value]) =>
 		`--${boundary}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${value}\r\n`).join("");
 	const files = images.flatMap((image, index) => [
 		Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="scan-${index + 1}.png"\r\nContent-Type: image/png\r\n\r\n`),

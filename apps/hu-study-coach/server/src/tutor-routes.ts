@@ -31,8 +31,10 @@ export function registerTutorRoutes(app: FastifyInstance, store: Store, auth: Se
 			if (exam.subject !== subject || role === "student" && !exam.hasPublishedResult) {
 				throw new HttpError(403, "当前题目尚不可用于辅导。");
 			}
-			item = exam.items.find(({ id }) => id === itemId) ?? null;
-			if (!item) throw new HttpError(404, "找不到该题目。");
+			const selected = exam.items.find(({ id }) => id === itemId);
+			if (!selected) throw new HttpError(404, "找不到该题目。");
+			item = { ...selected, errorCause: selected.wrongAnalysis?.errorCause ?? selected.errorCause,
+				learningAdvice: selected.wrongAnalysis?.learningAdvice ?? selected.learningAdvice };
 		} else if (examId || itemId) {
 			throw new HttpError(400, "按题辅导需要同时提供试卷和题目编号。");
 		}

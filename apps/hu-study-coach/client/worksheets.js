@@ -1,10 +1,12 @@
 import { send } from "./api.js";
-import { bindForm, bindRecordDeletion, dateLabel, deleteRecordButton, difficulties, empty, escape, examStatus, modes, option, pageHeader, scoreLabel, subjectOptions, subjects, table } from "./ui.js";
+import { bindForm, bindRecordDeletion, dateLabel, deleteRecordButton, difficulties, empty, escape, examStatus, learningAdviceFacts, modes, option,
+	pageHeader, processIssueFacts, processIssueStatus, scoreLabel, subjectOptions, subjects, table } from "./ui.js";
 
 const maxSelectedWrong = 40;
 
-export function renderWorksheets(container, { worksheets, wrong, exams }, session, { notice, reload }) {
-	const reviewSubject = wrong.find((item) => !item.mastered)?.subject;
+export function renderWorksheets(container, { worksheets, wrong, exams, teacherPapers }, session, { notice, reload }) {
+	const eligibleWrong = wrong.filter((item) => item.teacherAnalysis !== "pending");
+	const reviewSubject = eligibleWrong.find((item) => !item.mastered)?.subject;
 	const mode = reviewSubject ? "review" : "assessment";
 	const paperBySheet = new Map(exams.map((exam) => [exam.worksheetId, exam.status]));
 	const reviewer = session.role === "reviewer";
@@ -33,7 +35,7 @@ export function renderWorksheets(container, { worksheets, wrong, exams }, sessio
 	if (reviewer) bindRecordDeletion(container, "worksheets", notice, reload);
 	const form = container.querySelector("#generate");
 	const controls = form.querySelector("fieldset");
-	bindWrongSelection(form, wrong, exams, worksheets);
+	bindWrongSelection(form, eligibleWrong, [...exams, ...teacherPapers, ...worksheets]);
 	bindForm(container, "#generate", async (data) => {
 		const subject = data.get("subject");
 		const mode = data.get("mode");
@@ -57,8 +59,8 @@ export function renderWorksheets(container, { worksheets, wrong, exams }, sessio
 	});
 }
 
-function bindWrongSelection(form, wrong, exams, worksheets) {
-	const titles = new Map([...exams, ...worksheets].map(({ id, title }) => [id, title]));
+function bindWrongSelection(form, wrong, sources) {
+	const titles = new Map(sources.map(({ id, title }) => [id, title]));
 	const { subject, mode, selection } = form.elements;
 	const method = form.querySelector("#review-selection");
 	const picker = form.querySelector("#wrong-selection");
@@ -87,7 +89,7 @@ function bindWrongSelection(form, wrong, exams, worksheets) {
 			return `<label class="wrong-choice"><input type="checkbox" name="wrongIds" value="${escape(`${sourceId}:${item.itemId}`)}" />
 				<span><span class="muted small">${escape(`${source}${page} · ${item.number} 题`)}</span>
 				<span class="text-wrap">${escape(item.prompt)}</span></span></label>`;
-		}).join("") : empty("这个科目暂无错题。");
+		}).join("") : empty("这个科目暂无可选的错题。");
 		choices = [...list.querySelectorAll('input[type="checkbox"]')];
 		updateCount();
 	}
@@ -182,10 +184,15 @@ function results(sheet, canGrade) {
 	const questions = sheet.questions.map((question, index) => {
 		const item = attempts.get(question.id);
 		const id = escape(question.id);
+		const { processIssue, answerVerdict = item?.score === question.maxScore ? "correct" : undefined } = item?.wrongAnalysis ?? {};
 		const adjustment = canGrade && `<label class="field">复核得分<input type="number" name="score-${id}" min="0" max="${question.maxScore}" step="any" value="${escape(item?.score)}" /></label><label class="field">复核反馈<textarea name="feedback-${id}" rows="2" maxlength="6000">${escape(item?.feedback)}</textarea></label>`;
-		return `<div class="details-card"><div class="stack"><div class="row between"><h3>第 ${index + 1} 题</h3>${item?.score == null ? '<span class="status pending">待复核</span>' : `<span class="status good">${scoreLabel(item.score)} / ${scoreLabel(question.maxScore)} 分</span>`}</div>
-			<p class="text-wrap">${escape(question.prompt)}</p><dl class="facts"><dt>作答</dt><dd class="text-wrap">${escape(item?.response || "（空白）")}</dd>
-			${item?.referenceAnswer ? `<dt>参考答案</dt><dd class="text-wrap">${escape(item.referenceAnswer)}</dd>` : ""}${item?.rubric ? `<dt>评分细则</dt><dd class="text-wrap">${escape(item.rubric)}</dd>` : ""}${item?.feedback ? `<dt>反馈</dt><dd class="text-wrap">${escape(item.feedback)}</dd>` : ""}</dl>
+		return `<div class="details-card"><div class="stack"><div class="row between"><h3>第 ${index + 1} 题</h3><div class="row">${processIssueStatus(processIssue, answerVerdict)}
+			${item?.score == null ? '<span class="status pending">待复核</span>' : `<span class="status good">${scoreLabel(item.score)} / ${scoreLabel(question.maxScore)} 分</span>`}</div></div>
+			<p class="text-wrap">${escape(question.prompt)}</p><dl class="facts">
+			${item?.wrongAnalysis?.problemIssue ? `<dt>题面问题</dt><dd class="text-wrap">${escape(item.wrongAnalysis.problemIssue)}</dd>` : ""}
+			<dt>作答</dt><dd class="text-wrap">${escape(item?.response || "（空白）")}</dd>
+			${processIssueFacts(processIssue)}${item?.referenceAnswer ? `<dt>参考答案</dt><dd class="text-wrap">${escape(item.referenceAnswer)}</dd>` : ""}${item?.rubric ? `<dt>评分细则</dt><dd class="text-wrap">${escape(item.rubric)}</dd>` : ""}${item?.feedback ? `<dt>反馈</dt><dd class="text-wrap">${escape(item.feedback)}</dd>` : ""}
+			${learningAdviceFacts(item?.wrongAnalysis?.learningAdvice)}</dl>
 			${adjustment ? `<details${item?.score == null ? " open" : ""}><summary>复核评分</summary><div class="stack">${adjustment}</div></details>` : ""}</div></div>`;
 	}).join("");
 	if (!canGrade) return questions;

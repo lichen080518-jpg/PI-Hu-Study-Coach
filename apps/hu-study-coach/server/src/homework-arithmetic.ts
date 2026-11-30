@@ -22,12 +22,17 @@ export function verifyArithmetic(item: MarkingItem): MarkingItem {
 	const correct = expected.numerator * answer.denominator === answer.numerator * expected.denominator;
 	const verdict = correct ? "correct" : "incorrect";
 	const referenceAnswer = formatAnswer(expected);
-	// An incorrect final answer alone does not establish a particular partial score.
-	const score = item.maxScore === null || item.score === null ? null
-		: correct ? item.maxScore : item.score < item.maxScore ? item.score : null;
-	return { ...item, verdict, score, referenceAnswer, requiresReview: false,
+	const { maxScore, processIssue, rubric } = item;
+	let score = item.score;
+	if (maxScore === null) score = null;
+	else if (score !== null) {
+		// A verified final value cannot establish a step-based score.
+		if (!correct && score >= maxScore || correct && processIssue && !rubric) score = null;
+		else if (correct && !processIssue) score = maxScore;
+	}
+	return { ...item, verdict, answerVerdict: verdict, score, referenceAnswer, requiresReview: false,
 		feedback: correct ? `计算结果 ${referenceAnswer} 正确。` : `正确结果是 ${referenceAnswer}，作答是 ${item.response}。`,
-		errorCause: correct ? "" : item.verdict === "incorrect" ? item.errorCause : "计算结果错误" };
+		errorCause: correct && !processIssue ? "" : !correct && item.verdict !== "incorrect" ? "计算结果错误" : item.errorCause };
 }
 
 function normalizeSymbols(value: string): string {

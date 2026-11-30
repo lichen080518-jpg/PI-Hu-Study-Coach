@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { Attempt, Exam, ExamItem, ExamRegrade, ModelSettings, QuestionRegion, Role, StoredAttachment, Worksheet } from "./contracts.ts";
+import type { Attempt, Exam, ExamItem, ExamRegrade, ModelSettings, QuestionRegion, Role, StoredAttachment, Worksheet, WrongAnalysis } from "./contracts.ts";
+import { isExamMistake } from "./exam-results.ts";
 
 interface ExamRow extends Omit<Exam, "attachments" | "items" | "hasPublishedResult"> {
 	attachments: string;
@@ -22,7 +23,7 @@ export interface WorksheetRecord {
 
 type ExamDeletion = { kind: "deleted"; attachments: StoredAttachment[] } | { kind: "missing" } | { kind: "processing" };
 
-const EXAM_COLUMNS = `id, title, subject, status, error, created_at AS createdAt,
+const EXAM_COLUMNS = `id, title, subject, source, status, error, created_at AS createdAt,
 	updated_at AS updatedAt, obtained, possible, worksheet_id AS worksheetId, revision,
 	reference_text AS referenceText, attachments, items,
 	EXISTS(SELECT 1 FROM grade_revisions WHERE exam_id = exams.id AND status = 'published') AS hasPublishedResult`;
@@ -46,7 +47,8 @@ export class Store {
 			);
 			CREATE TABLE IF NOT EXISTS exams (
 				id TEXT PRIMARY KEY, request_key TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
-				subject TEXT NOT NULL, status TEXT NOT NULL, error TEXT,
+				subject TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'automatic' CHECK(source IN ('automatic', 'teacher')),
+				status TEXT NOT NULL, error TEXT,
 				created_at TEXT NOT NULL, updated_at TEXT NOT NULL, obtained REAL, possible REAL,
 				worksheet_id TEXT REFERENCES worksheets(id), revision INTEGER NOT NULL DEFAULT 0,
 				reference_text TEXT NOT NULL, attachments TEXT NOT NULL, items TEXT NOT NULL DEFAULT '[]',
@@ -76,6 +78,10 @@ export class Store {
 			const columns = this.db.prepare("PRAGMA table_info(model_settings)").all();
 			if (!columns.some(({ name }) => name === "codex_reasoning_level")) {
 				this.db.exec("ALTER TABLE model_settings ADD COLUMN codex_reasoning_level TEXT NOT NULL DEFAULT 'low'");
+			}
+			const examColumns = this.db.prepare("PRAGMA table_info(exams)").all();
+			if (!examColumns.some(({ name }) => name === "source")) {
+				this.db.exec("ALTER TABLE exams ADD COLUMN source TEXT NOT NULL DEFAULT 'automatic' CHECK(source IN ('automatic', 'teacher'))");
 			}
 		});
 	}
@@ -143,10 +149,10 @@ export class Store {
 	}
 
 	createExam(exam: Exam, requestKey: string): boolean {
-		return this.db.prepare(`INSERT INTO exams (id, request_key, title, subject, status, error, created_at,
-			updated_at, worksheet_id, reference_text, attachments) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+		return this.db.prepare(`INSERT INTO exams (id, request_key, title, subject, source, status, error, created_at,
+			updated_at, worksheet_id, reference_text, attachments) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 			WHERE ? IS NULL OR EXISTS (SELECT 1 FROM worksheets WHERE id = ? AND attempt IS NULL)
-			ON CONFLICT DO NOTHING`).run(exam.id, requestKey, exam.title, exam.subject, exam.status,
+			ON CONFLICT DO NOTHING`).run(exam.id, requestKey, exam.title, exam.subject, exam.source ?? "automatic", exam.status,
 			exam.error, exam.createdAt, exam.updatedAt, exam.worksheetId, exam.referenceText,
 			JSON.stringify(exam.attachments), exam.worksheetId, exam.worksheetId)
 			.changes === 1;
@@ -215,7 +221,7 @@ export class Store {
 
 	queueExam(id: string, revision: number): boolean {
 		return this.db.prepare(`UPDATE exams SET status = 'queued', error = NULL, updated_at = ?, revision = revision + 1
-			WHERE id = ? AND revision = ? AND status IN ('failed', 'review', 'published') AND attachments != '[]'`)
+			WHERE id = ? AND revision = ? AND source = 'automatic' AND status IN ('failed', 'review', 'published') AND attachments != '[]'`)
 			.run(new Date().toISOString(), id, revision).changes === 1;
 	}
 
@@ -237,15 +243,27 @@ export class Store {
 	}
 
 	saveExamItemRegion(exam: Exam, itemId: string, region: QuestionRegion): boolean {
-		const itemIndex = exam.items.findIndex(({ id, page, verdict }) => id === itemId && page !== null && verdict === "incorrect");
+		const itemIndex = exam.items.findIndex((item) => item.id === itemId && item.page !== null && isExamMistake(item));
 		if (itemIndex < 0) return false;
 		const items = exam.items.map((item, index): ExamItem => index === itemIndex
 			? { ...item, imageRegion: region, imageSource: "manual" }
 			: item);
-		return this.db.prepare(`UPDATE exams SET items = ?, updated_at = ?, revision = revision + 1
-			WHERE id = ? AND revision = ? AND status NOT IN ('queued', 'processing')
-			AND (status = 'published' OR EXISTS(SELECT 1 FROM grade_revisions WHERE exam_id = exams.id AND status = 'published'))`)
-			.run(JSON.stringify(items), new Date().toISOString(), exam.id, exam.revision).changes === 1;
+		return this.updatePublishedExamItems(exam, items);
+	}
+
+	saveExamWrongAnalysis(exam: Exam, itemId: string, analysis: WrongAnalysis): boolean {
+		if (exam.source === "teacher") return false;
+		const itemIndex = exam.items.findIndex((item) => item.id === itemId && isExamMistake(item));
+		if (itemIndex < 0) return false;
+		const { processIssue, answerVerdict, questionType, causeCategory, errorCause, feedback, learningAdvice,
+			correctionVerdict, correctionFeedback, problemIssue } = analysis;
+		const wrongAnalysis = { questionType, causeCategory, errorCause, feedback, learningAdvice };
+		const confirmedResult = processIssue && answerVerdict !== "uncertain" ? answerVerdict : undefined;
+		const items = exam.items.map((item, index) => index === itemIndex
+			? { ...item, wrongAnalysis, processIssue: processIssue ?? item.processIssue,
+				answerVerdict: item.answerVerdict ?? confirmedResult, correctionVerdict, correctionFeedback,
+				problemIssue: problemIssue ?? item.problemIssue } : item);
+		return this.updatePublishedExamItems(exam, items);
 	}
 
 	getWorksheet(id: string): WorksheetRecord | null {
@@ -296,6 +314,13 @@ export class Store {
 	updateAttempt(id: string, current: Attempt, next: Attempt): boolean {
 		return this.db.prepare("UPDATE worksheets SET attempt = ? WHERE id = ? AND attempt = ?")
 			.run(JSON.stringify(next), id, JSON.stringify(current)).changes === 1;
+	}
+
+	private updatePublishedExamItems(exam: Exam, items: ExamItem[]): boolean {
+		return this.db.prepare(`UPDATE exams SET items = ?, updated_at = ?, revision = revision + 1
+			WHERE id = ? AND revision = ? AND status NOT IN ('queued', 'processing')
+			AND (status = 'published' OR EXISTS(SELECT 1 FROM grade_revisions WHERE exam_id = exams.id AND status = 'published'))`)
+			.run(JSON.stringify(items), new Date().toISOString(), exam.id, exam.revision).changes === 1;
 	}
 
 	private transaction<T>(operation: () => T): T {

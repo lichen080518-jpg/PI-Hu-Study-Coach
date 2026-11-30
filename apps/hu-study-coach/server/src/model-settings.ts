@@ -4,6 +4,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { createTutor, defaultCodexModelId, listCodexModels, type Tutor } from "./ai.ts";
 import type { ModelProvider, ModelSettings } from "./contracts.ts";
+import type { GradingRequestLog } from "./grading-timeouts.ts";
 import { HttpError, parse } from "./http.ts";
 import type { Security } from "./security.ts";
 import type { Store } from "./store.ts";
@@ -18,7 +19,8 @@ const selectionSchema = z.strictObject({
 	reasoningLevel: reasoningLevelSchema.optional(),
 });
 
-export function createModelSettings(store: Store, env: NodeJS.ProcessEnv, credentials: CredentialStore, injectedTutor?: Tutor) {
+export function createModelSettings(store: Store, env: NodeJS.ProcessEnv, credentials: CredentialStore, injectedTutor?: Tutor,
+	onGradingEvent?: (event: GradingRequestLog) => void) {
 	const catalog = listCodexModels();
 	const defaultId = defaultCodexModelId();
 	const codexModels = new Map(catalog.map((model) => [model.id, model]));
@@ -50,7 +52,7 @@ export function createModelSettings(store: Store, env: NodeJS.ProcessEnv, creden
 		const reasoningLevel = useCodex ? codexLevel(settings) : undefined;
 		const tutor = injectedTutor ?? (useCodex
 			? codexTutor(modelId, reasoningLevel)
-			: createTutor(env, { active: { provider: "local", modelId }, credentials }));
+			: createTutor(env, { active: { provider: "local", modelId }, credentials, onGradingEvent }));
 		return { provider: settings.provider, modelId, reasoningLevel: reasoningLevel ?? null, tutor };
 	}
 
@@ -60,7 +62,7 @@ export function createModelSettings(store: Store, env: NodeJS.ProcessEnv, creden
 
 	function codexTutor(modelId: string, reasoningLevel: ThinkingLevel | undefined): Tutor {
 		if (!cachedCodex || cachedCodex.modelId !== modelId || cachedCodex.reasoningLevel !== reasoningLevel) {
-			const tutor = createTutor(env, { active: { provider: "openai-codex", modelId, reasoningLevel }, credentials });
+			const tutor = createTutor(env, { active: { provider: "openai-codex", modelId, reasoningLevel }, credentials, onGradingEvent });
 			cachedCodex = { modelId, reasoningLevel, tutor };
 		}
 		return cachedCodex.tutor;

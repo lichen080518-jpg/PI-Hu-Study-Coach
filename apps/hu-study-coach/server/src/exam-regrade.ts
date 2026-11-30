@@ -22,7 +22,16 @@ export function compareRegrade(previous: readonly ExamItem[], fresh: readonly Ex
 	const compared: ComparedItem[] = [];
 	for (const current of currentItems) {
 		const position = questionPosition(current);
-		const prior = position && currentPositions.get(position) ? previousPositions.get(position) : undefined;
+		const priorGroup = position ? previousPositions.get(position) ?? [] : [];
+		const currentGroup = position ? currentPositions.get(position) ?? [] : [];
+		let candidates = priorGroup;
+		if (priorGroup.length > 1 || currentGroup.length > 1) {
+			// Printed numbers can repeat, so require a unique matching stem in both versions.
+			const stem = comparableText(current.prompt);
+			candidates = currentGroup.filter((item) => comparableText(item.prompt) === stem).length === 1
+				? priorGroup.filter((item) => comparableText(item.prompt) === stem) : [];
+		}
+		const prior = candidates.length === 1 && !matched.has(candidates[0]) ? candidates[0] : undefined;
 		if (!prior) {
 			compared.push({ item: current, change: { kind: "added", itemId: current.id, page: current.page,
 				number: current.number, after: snapshot(current) } });
@@ -59,12 +68,14 @@ function unrecognizedPage(item: ExamItem): number | undefined {
 	return undefined;
 }
 
-function questionPositions(items: readonly ExamItem[]): Map<string, ExamItem | null> {
-	const positions = new Map<string, ExamItem | null>();
+function questionPositions(items: readonly ExamItem[]): Map<string, ExamItem[]> {
+	const positions = new Map<string, ExamItem[]>();
 	for (const item of items) {
 		const position = questionPosition(item);
-		// A repeated key cannot establish a one-to-one match even if the other batch has only one candidate.
-		if (position) positions.set(position, positions.has(position) ? null : item);
+		if (!position) continue;
+		const group = positions.get(position);
+		if (group) group.push(item);
+		else positions.set(position, [item]);
 	}
 	return positions;
 }
@@ -84,14 +95,18 @@ function comparableText(text: string): string {
 
 function changedFields(before: ExamItem, after: ExamItem): RegradeField[] {
 	const changed: RegradeField[] = [];
-	if (before.verdict !== after.verdict) changed.push("verdict");
+	if ((before.answerVerdict ?? before.verdict) !== (after.answerVerdict ?? after.verdict)) changed.push("verdict");
 	if (before.score !== after.score || before.maxScore !== after.maxScore) changed.push("score");
 	for (const field of ["prompt", "response", "referenceAnswer"] as const) {
 		if (comparableText(before[field]) !== comparableText(after[field])) changed.push(field);
 	}
+	if (comparableText(before.processIssue?.step ?? "") !== comparableText(after.processIssue?.step ?? "")
+		|| comparableText(before.processIssue?.explanation ?? "") !== comparableText(after.processIssue?.explanation ?? "")) {
+		changed.push("processIssue");
+	}
 	return changed;
 }
 
-function snapshot({ verdict, score, maxScore }: ExamItem): RegradeSnapshot {
-	return { verdict, score, maxScore };
+function snapshot({ verdict, answerVerdict, score, maxScore, processIssue }: ExamItem): RegradeSnapshot {
+	return { verdict, ...(answerVerdict ? { answerVerdict } : {}), score, maxScore, processIssue };
 }

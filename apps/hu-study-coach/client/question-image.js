@@ -112,7 +112,7 @@ export function createQuestionImageViewer(container, onSave) {
 		view.mode = mode;
 		const screenshot = mode === "screenshot";
 		const label = screenshot ? group.dataset.imageLabel : `原卷第 ${page} 页`;
-		title.textContent = mode === "crop" ? `裁剪${label}` : label;
+		title.textContent = mode === "crop" ? `${view.cropActions ? "框选" : "裁剪"}${label}` : label;
 		image.alt = label;
 		fullPage.hidden = !screenshot;
 		stage.hidden = true;
@@ -174,9 +174,13 @@ export function createQuestionImageViewer(container, onSave) {
 		save.disabled = true;
 		error.textContent = "";
 		try {
-			await send(active.group.dataset.imagePath, "PUT", { page: active.page, region });
-			onSave?.(active.group);
+			const selection = { page: active.page, region };
+			const result = await (active.cropActions
+				? active.cropActions.save(selection)
+				: send(active.group.dataset.imagePath, "PUT", selection));
 			if (view === active) dialog.close();
+			const saved = active.cropActions?.onSaved ?? onSave;
+			saved?.(active.group, result);
 		} catch (failure) {
 			if (view === active) error.textContent = failure.message;
 		} finally {
@@ -190,11 +194,12 @@ export function createQuestionImageViewer(container, onSave) {
 		image.removeAttribute("src");
 	});
 
-	return (group, mode) => {
+	return (group, mode, cropActions) => {
 		const crop = mode === "crop";
-		view = { group, page: Number(group.dataset.imagePage), mode };
+		view = { group, page: Number(group.dataset.imagePage), mode, cropActions };
 		help.hidden = !crop;
 		save.hidden = !crop;
+		save.textContent = cropActions?.label ?? "保存截图";
 		stage.toggleAttribute("data-cropping", crop);
 		error.textContent = "";
 		start = undefined;

@@ -1,5 +1,9 @@
 import type { ExamItem, MarkingItem, Worksheet } from "./contracts.ts";
 
+export function isExamMistake(item: Pick<ExamItem, "verdict" | "ignored" | "processIssue" | "problemIssue">): boolean {
+	return !item.ignored && !item.problemIssue && (item.verdict === "incorrect" || item.processIssue !== undefined);
+}
+
 export function matchWorksheetItem(item: MarkingItem, worksheet: Worksheet): MarkingItem {
 	const number = item.number.normalize("NFKC").match(/^(?:第\s*)?(\d+)\s*(?:题)?[.、:]?$/u)?.[1];
 	const question = number ? worksheet.questions[Number(number) - 1] : undefined;
@@ -13,6 +17,7 @@ export function matchWorksheetItem(item: MarkingItem, worksheet: Worksheet): Mar
 export function confirmedScore(item: MarkingItem): number | null {
 	const { verdict, score, maxScore } = item;
 	if (score === null || maxScore === null || verdict === "uncertain") return null;
+	if (verdict === "correct" && item.processIssue) return score <= maxScore ? score : null;
 	return (verdict === "correct" ? score === maxScore : score < maxScore) ? score : null;
 }
 

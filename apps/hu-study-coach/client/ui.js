@@ -4,6 +4,14 @@ export const subjects = { chinese: "语文", math: "数学", english: "英语" }
 export const difficulties = { basic: "基础", standard: "常规", transfer: "迁移" };
 export const modes = { review: "错题复练", assessment: "独立短测" };
 export const verdictLabels = { correct: "正确", incorrect: "错误", uncertain: "待确认" };
+export const wrongQuestionTypes = {
+	choice: "选择题", "fill-blank": "填空题", calculation: "计算题", proof: "证明题", reading: "阅读理解",
+	writing: "写作题", application: "应用题", "short-answer": "简答题", other: "其他题型", unknown: "题型待确认",
+};
+export const wrongCauseCategories = {
+	misread: "审题偏差", concept: "知识点理解", method: "解题方法", calculation: "计算错误",
+	expression: "表达或书写", incomplete: "漏答或步骤遗漏", unknown: "错因待确认",
+};
 
 const dateFormatter = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", timeZone: "Asia/Shanghai" });
 const scoreFormatter = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
@@ -47,14 +55,36 @@ export function examStatus(status) {
 	return `<span class="status ${color}">${label}</span>`;
 }
 
-export function examCounts({ correctCount, incorrectCount, uncertainCount }) {
-	if (!(correctCount || incorrectCount || uncertainCount)) return "";
-	return `<span class="row">${verdictStatus("correct", correctCount)}${verdictStatus("incorrect", incorrectCount)}${uncertainCount ? verdictStatus("uncertain", uncertainCount) : ""}</span>`;
+export function examCounts({ correctCount, incorrectCount, uncertainCount, processIssueCount }) {
+	if (!(correctCount || incorrectCount || uncertainCount || processIssueCount)) return "";
+	return `<span class="row">${verdictStatus("correct", correctCount)}${verdictStatus("incorrect", incorrectCount)}${uncertainCount ? verdictStatus("uncertain", uncertainCount) : ""}${processIssueCount ? `<span class="status error">过程有误 ${escape(processIssueCount)} 题</span>` : ""}</span>`;
 }
 
 export function verdictStatus(verdict, count) {
 	const label = verdictLabels[verdict] ?? verdictLabels.uncertain;
 	return `<span class="status ${verdictColors[verdict] ?? verdictColors.uncertain}">${label}${count == null ? "" : ` ${escape(count)} 题`}</span>`;
+}
+
+export function processIssueStatus(issue, answerVerdict) {
+	return issue ? `<span class="status error">${answerVerdict === "correct" ? "答案正确 · " : ""}过程有误</span>` : "";
+}
+
+export function processIssueFacts(issue) {
+	return issue ? `<dt>有误步骤</dt><dd class="text-wrap">${escape(issue.step)}</dd>
+		<dt>问题说明</dt><dd class="text-wrap">${escape(issue.explanation)}</dd>` : "";
+}
+
+export function learningAdviceFacts(advice) {
+	if (!advice) return "";
+	return [["correctApproach", "正确思路"], ["checkMethod", "自查方法"], ["practiceFocus", "复练重点"]]
+		.filter(([key]) => advice[key]).map(([key, label]) =>
+			`<dt>${label}</dt><dd class="text-wrap">${escape(advice[key])}</dd>`).join("");
+}
+
+export function correctionReviewFacts({ correction, correctionVerdict, correctionFeedback }) {
+	if (!correction || !correctionVerdict) return "";
+	return `<dt>订正核对</dt><dd>${verdictStatus(correctionVerdict)}</dd>
+		${correctionFeedback ? `<dt>订正说明</dt><dd class="text-wrap">${escape(correctionFeedback)}</dd>` : ""}`;
 }
 
 export function pageHeader(title, description = "", actions = "") {

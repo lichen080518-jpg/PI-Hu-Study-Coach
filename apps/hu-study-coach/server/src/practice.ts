@@ -55,8 +55,10 @@ export function selectPracticeTargets(input: {
 		const skillId = item.skillId ?? sourceKey;
 		return {
 			id: String(index + 1), skillId, skillLabel: known?.skillLabel, difficulty: item.difficulty,
-			maxScore: known?.maxScore ?? 2, responseType: known?.responseType ?? "review",
-			source: { prompt: item.prompt, errorCause: item.errorCause }, sourceKey,
+			maxScore: known?.maxScore ?? 2, responseType: item.processIssue ? "review" : known?.responseType ?? "review",
+			source: { prompt: item.prompt, errorCause: item.errorCause,
+				...(item.learningAdvice?.practiceFocus ? { practiceFocus: item.learningAdvice.practiceFocus } : {}),
+				...(item.learningAdvice?.checkMethod ? { checkMethod: item.learningAdvice.checkMethod } : {}) }, sourceKey,
 			avoidPrompts: recentPrompts(history, skillId, item.difficulty),
 		};
 	});
@@ -74,7 +76,7 @@ function prioritizeWrong(wrong: readonly Wrong[], subject: Subject, history: rea
 	const due = ({ dueAt }: Wrong) => dueAt !== null && dueAt <= date;
 	const unique = new Map<string, Wrong>();
 	for (const item of wrong) {
-		if (item.subject !== subject || item.mastered) continue;
+		if (item.subject !== subject || item.mastered || item.teacherAnalysis === "pending") continue;
 		const key = practiceSourceKey(item);
 		if (!unique.has(key)) unique.set(key, item);
 	}

@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { FastifyBaseLogger } from "fastify";
-import { gradingPageTimeoutMs, type Tutor } from "./ai.ts";
+import type { Tutor } from "./ai.ts";
 import { shanghaiDate } from "./analytics.ts";
 import type { Subject } from "./contracts.ts";
 import { MAX_PAGES } from "./exam-pages.ts";
 import { compareRegrade } from "./exam-regrade.ts";
 import { confirmedScore, examScores, matchWorksheetItem } from "./exam-results.ts";
+import { readGradingTimeouts } from "./grading-timeouts.ts";
 import { HttpError } from "./http.ts";
 import { getSkills } from "./practice.ts";
 import type { Store } from "./store.ts";
@@ -16,6 +17,7 @@ import type { WorksheetGeneration } from "./worksheet-generation.ts";
 const subjects: Subject[] = ["chinese", "math", "english"];
 const dayMs = 86_400_000;
 const gradingPageOverheadMs = 60_000;
+const defaultGradingRequestBudgetMs = readGradingTimeouts({}).maxDurationMs * 2 + 1_000;
 const leaseHeartbeatMs = 60_000;
 const weeklyCheckMs = 5 * 60_000;
 
@@ -42,7 +44,9 @@ export function createJobs(store: Store, getTutor: () => Tutor, logger: FastifyB
 			const pageBudget = exam.attachments.some(({ mimeType }) => mimeType === "application/pdf")
 				? MAX_PAGES : Math.min(MAX_PAGES, Math.max(1, exam.attachments.length));
 			// Allow time for authorization, rendering and saving in addition to model requests.
-			const deadline = AbortSignal.timeout((gradingPageTimeoutMs + gradingPageOverheadMs) * pageBudget);
+			const gradingPasses = exam.subject === "math" ? 2 : 1;
+			const requestBudget = tutor.gradingRequestBudgetMs ?? defaultGradingRequestBudgetMs;
+			const deadline = AbortSignal.timeout((requestBudget * gradingPasses + gradingPageOverheadMs) * pageBudget);
 			const leaseLost = new AbortController();
 			const heartbeat = setInterval(() => {
 				try {

@@ -119,6 +119,7 @@ function selectWrong(wrong: readonly Wrong[], subject: Subject, ids: readonly st
 		const item = byId.get(id);
 		if (!item) throw new HttpError(409, "所选错题已更新，请刷新后重新选择。");
 		if (item.subject !== subject) throw new HttpError(422, "请选择当前科目的错题。");
+		if (item.teacherAnalysis === "pending") throw new HttpError(422, "所选错题的题干仍待识别，请完成分析后再选。");
 		return item;
 	});
 }
@@ -128,15 +129,20 @@ function assertSourcesCurrent(wrong: readonly Wrong[], subject: Subject, targets
 	if (selected) {
 		const current = selectWrong(wrong, subject, selected.map(wrongId));
 		if (selected.some((item, index) => item.prompt !== current[index].prompt || item.errorCause !== current[index].errorCause
-			|| item.difficulty !== current[index].difficulty || item.skillId !== current[index].skillId)) {
+			|| item.difficulty !== current[index].difficulty || item.skillId !== current[index].skillId
+			|| item.learningAdvice?.practiceFocus !== current[index].learningAdvice?.practiceFocus
+			|| item.learningAdvice?.checkMethod !== current[index].learningAdvice?.checkMethod
+			|| Boolean(item.processIssue) !== Boolean(current[index].processIssue))) {
 			throw new HttpError(409, "出题所用的错题记录已更新，请重新生成练习卷。");
 		}
 		return;
 	}
-	const current = wrong.filter((item) => item.subject === subject && !item.mastered);
+	const current = wrong.filter((item) => item.subject === subject && !item.mastered && item.teacherAnalysis !== "pending");
 	for (const { source, difficulty } of targets) {
 		if (!source) continue;
 		const available = current.some((item) => item.prompt === source.prompt && item.errorCause === source.errorCause
+			&& (item.learningAdvice?.practiceFocus || undefined) === source.practiceFocus
+			&& (item.learningAdvice?.checkMethod || undefined) === source.checkMethod
 			&& item.difficulty === difficulty);
 		if (!available) throw new HttpError(409, "出题所用的错题记录已更新，请重新生成练习卷。");
 	}

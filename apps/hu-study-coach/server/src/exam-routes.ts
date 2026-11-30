@@ -34,12 +34,15 @@ export function registerExamRoutes(app: FastifyInstance, store: Store, auth: Sec
 		const existing = store.findExamByRequest(requestKey);
 		if (existing) {
 			request.raw.resume();
+			if (existing.source === "teacher") throw new HttpError(409, "上传编号已用于错题收录，请重新上传。");
 			return reply.code(202).send(examSummary(existing));
 		}
 		const attachments: StoredAttachment[] = [];
 		let committed = false;
 		try {
-			const fields = parse(uploadSchema, await collectUpload(request, attachmentsDir, attachments));
+			const upload = await collectUpload(request, attachmentsDir, attachments);
+			if (upload.source === "teacher") throw new HttpError(409, "请刷新页面，从错题本进入「拍照框选错题」。");
+			const fields = parse(uploadSchema, upload);
 			const worksheetId = fields.worksheetId || null;
 			const linked = worksheetId ? store.getWorksheet(worksheetId) : null;
 			if (worksheetId && (!linked || linked.worksheet.subject !== fields.subject)) {
@@ -135,9 +138,12 @@ export function registerExamRoutes(app: FastifyInstance, store: Store, auth: Sec
 			changes.delete(item.id);
 			const verdict = change.verdict ?? item.verdict;
 			const ignored = change.ignored ?? item.ignored;
-			if (verdict === item.verdict) return ignored === item.ignored ? item : { ...item, ignored };
+			const overridesProblem = change.verdict !== undefined && item.problemIssue !== undefined;
+			if (verdict === item.verdict && !overridesProblem) return ignored === item.ignored ? item : { ...item, ignored };
 			return { ...item, verdict, ignored, score: null, requiresReview: verdict === "uncertain",
-				feedback: correctedFeedback[verdict], errorCause: "" };
+				answerVerdict: exam.source === "teacher" ? item.answerVerdict : verdict,
+				feedback: correctedFeedback[verdict], errorCause: "", wrongAnalysis: undefined,
+				problemIssue: overridesProblem ? undefined : item.problemIssue };
 		});
 		if (changes.size) throw new HttpError(409, "找不到要更正的题目，请刷新后重试。");
 		const saved = store.saveGrade(exam, {
@@ -152,6 +158,7 @@ export function registerExamRoutes(app: FastifyInstance, store: Store, auth: Sec
 		auth.requireRole(request, "reviewer");
 		const { confirmPublished } = parse(retrySchema, request.body ?? {});
 		const exam = requireExam(store, request.params.id);
+		if (exam.source === "teacher") throw new HttpError(409, "老师已批改的试卷可框选错题或重试单题分析。");
 		if (!exam.attachments.length) throw new HttpError(409, "没有可重新批改的原卷附件。");
 		if (exam.status === "queued" || exam.status === "processing") throw new HttpError(409, "这份作业正在批改，请稍候查看结果。");
 		if (exam.hasPublishedResult && !confirmPublished) {
