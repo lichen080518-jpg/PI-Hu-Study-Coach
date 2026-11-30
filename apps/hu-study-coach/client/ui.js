@@ -14,6 +14,7 @@ export const wrongCauseCategories = {
 };
 
 const dateFormatter = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", timeZone: "Asia/Shanghai" });
+const fullDateFormatter = new Intl.DateTimeFormat("sv-SE", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "Asia/Shanghai" });
 const scoreFormatter = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
 const examStatuses = {
 	queued: ["待处理", "pending"],
@@ -36,6 +37,10 @@ export function escape(value) {
 
 export function dateLabel(date) {
 	return date ? dateFormatter.format(new Date(date)) : "—";
+}
+
+export function fullDateLabel(date) {
+	return date ? fullDateFormatter.format(new Date(date)) : "—";
 }
 
 export function scoreLabel(score) {

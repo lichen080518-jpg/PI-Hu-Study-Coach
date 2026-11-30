@@ -1,5 +1,5 @@
 import { send } from "./api.js";
-import { bindForm, bindRecordDeletion, dateLabel, deleteRecordButton, difficulties, empty, escape, examStatus, learningAdviceFacts, modes, option,
+import { bindForm, bindRecordDeletion, dateLabel, deleteRecordButton, difficulties, empty, escape, examStatus, fullDateLabel, learningAdviceFacts, modes, option,
 	pageHeader, processIssueFacts, processIssueStatus, scoreLabel, subjectOptions, subjects, table } from "./ui.js";
 
 const maxSelectedWrong = 40;
@@ -15,7 +15,7 @@ export function renderWorksheets(container, { worksheets, wrong, exams, teacherP
 			${table(["试卷", "类型", "题量", "生成日期", "状态", ...(reviewer ? ["操作"] : [])], worksheets.map((sheet) => {
 				const id = encodeURIComponent(sheet.id);
 				return [
-					`<a href="#practice/${id}">${escape(sheet.title)}</a><div><a class="button plain" href="/api/worksheets/${id}/pdf/student?download=1">导出 PDF</a></div>`,
+					`<a href="#practice/${id}">${escape(sheet.title)}</a><p class="muted small">生成于 ${fullDateLabel(sheet.createdAt)}</p><div><a class="button plain" href="/api/worksheets/${id}/pdf/student?download=1">导出 PDF</a></div>`,
 					modes[sheet.mode], sheet.questionCount, dateLabel(sheet.createdAt),
 					sheet.submitted ? '<span class="status good">已提交</span>' : paperBySheet.has(sheet.id) ? examStatus(paperBySheet.get(sheet.id)) : '<span class="status pending">待作答</span>',
 					...(reviewer ? [deleteRecordButton("worksheets", sheet)] : []),
@@ -87,7 +87,7 @@ function bindWrongSelection(form, wrong, sources) {
 			const source = titles.get(sourceId) || (item.examId ? "原卷" : "练习卷");
 			const page = item.sourcePage == null ? "" : ` · 第 ${item.sourcePage} 页`;
 			return `<label class="wrong-choice"><input type="checkbox" name="wrongIds" value="${escape(`${sourceId}:${item.itemId}`)}" />
-				<span><span class="muted small">${escape(`${source}${page} · ${item.number} 题`)}</span>
+				<span><span class="muted small">${escape(`${fullDateLabel(item.createdAt)} · ${source}${page} · ${item.number} 题`)}</span>
 				<span class="text-wrap">${escape(item.prompt)}</span></span></label>`;
 		}).join("") : empty("这个科目暂无可选的错题。");
 		choices = [...list.querySelectorAll('input[type="checkbox"]')];
@@ -130,7 +130,7 @@ export function renderWorksheet(container, sheet, session, skills, options) {
 	const skillLabels = new Map(skills.map((skill) => [skill.id, skill.label]));
 	const uncovered = sheet.uncoveredSkillIds.map((skill) => skillLabels.get(skill) ?? skill);
 	container.innerHTML = `<div class="page">
-		${pageHeader(sheet.title, `${subjects[sheet.subject]} · ${modes[sheet.mode]} · ${sheet.questionCount} 题`,
+		${pageHeader(sheet.title, `${subjects[sheet.subject]} · ${modes[sheet.mode]} · ${sheet.questionCount} 题 · 生成于 ${fullDateLabel(sheet.createdAt)}`,
 			`<div class="row"><a class="button secondary" href="#practice">返回练习列表</a>${reviewer ? deleteRecordButton("worksheets", sheet) : ""}</div>`)}
 		<div class="row">
 			<a class="button primary" href="/api/worksheets/${id}/pdf/student?download=1">导出学生卷 PDF</a>

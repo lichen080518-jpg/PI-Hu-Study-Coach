@@ -1,6 +1,6 @@
 import { read, send, submissionKey } from "./api.js";
 import { createQuestionImageViewer } from "./question-image.js";
-import { bindForm, bindRecordDeletion, correctionReviewFacts, dateLabel, deleteRecordButton, empty, escape, examCounts, learningAdviceFacts, option, pageHeader, processIssueFacts, processIssueStatus,
+import { bindForm, bindRecordDeletion, correctionReviewFacts, dateLabel, deleteRecordButton, empty, escape, examCounts, fullDateLabel, learningAdviceFacts, option, pageHeader, processIssueFacts, processIssueStatus,
 	subjectOptions, subjects, table, verdictLabels, verdictStatus, wrongCauseCategories, wrongQuestionTypes } from "./ui.js";
 
 const photoTypes = ["image/jpeg", "image/png", "image/webp"];
@@ -38,7 +38,7 @@ export function renderTeacherCollection(container, papers, session, subject) {
 		</form></section>
 		<section class="panel"><h2>继续收录</h2>${table(["老师批改的试卷", "科目", "上传日期", "已框选"],
 			papers.map((paper) => [
-				`<a href="${escape(teacherPaperHref(paper.id))}">${escape(paper.title)}</a>`,
+				`<a href="${escape(teacherPaperHref(paper.id))}">${escape(paper.title)}</a><p class="muted small">上传于 ${fullDateLabel(paper.createdAt)}</p>`,
 				subjects[paper.subject], dateLabel(paper.createdAt), `${paper.incorrectCount + paper.correctCount + paper.uncertainCount} 题`,
 			]), "暂无已上传照片。")}</section>
 	</div>`;
@@ -128,7 +128,7 @@ export function renderTeacherPaper(container, paper, session, skills, { item, pa
 	const labels = new Map(skills.filter((skill) => skill.subject === paper.subject).map((skill) => [skill.id, skill.label]));
 	const actions = `<div class="row">${backToWrongBook}<a class="button secondary" href="#errors/collect">返回收录入口</a>
 		${reviewer ? deleteRecordButton("exams", paper) : ""}</div>`;
-	container.innerHTML = `<div class="page">${pageHeader(paper.title, `${subjects[paper.subject]} · 老师已批改`, actions)}
+	container.innerHTML = `<div class="page">${pageHeader(paper.title, `${subjects[paper.subject]} · 老师已批改 · 上传于 ${fullDateLabel(paper.createdAt)}`, actions)}
 		<div class="row">${examCounts(paper)}</div>
 		<div class="review-layout">
 			<section class="panel"><h2>原卷照片</h2>${paper.attachments.length ? `
@@ -293,7 +293,7 @@ function collectedItem(paper, item, labels, { index, open, reviewer, canTutor })
 		</form></div></details>` : "";
 	const status = item.problemIssue ? '<span class="status pending">题面问题</span>'
 		: item.processIssue && (item.answerVerdict ?? item.verdict) === "correct" ? "" : verdictStatus(item.verdict);
-	const details = `<details class="details-card" id="teacher-item-${index}"${open ? " open" : ""}><summary>第 ${escape(item.number)} 题
+	const details = `<details class="details-card" id="teacher-item-${index}"${open ? " open" : ""}><summary><span class="muted small">${fullDateLabel(item.teacherCollectedAt ?? paper.createdAt)} · </span>第 ${escape(item.number)} 题
 		${status} ${processIssueStatus(item.processIssue, item.answerVerdict ?? item.verdict)} ${item.ignored ? '<span class="status">已忽略</span>' : ""} ${pending ? '<span class="status pending">待分析</span>' : ""}</summary><div class="stack">
 		<p class="text-wrap">${escape(item.prompt)}</p>
 		<dl class="facts">${fact("题面问题", item.problemIssue)}${recognizedWork(item)}${correctionReviewFacts(item)}

@@ -12,7 +12,7 @@ interface Observation {
 
 interface WrongObservation {
 	date: string;
-	wrong: Omit<Wrong, "occurrences" | "dueAt" | "mastered">;
+	wrong: Omit<Wrong, "createdAt" | "occurrences" | "dueAt" | "mastered">;
 }
 
 const dayInShanghai = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" });
@@ -129,7 +129,7 @@ function reviewProgress(misses: WrongObservation[], passes: Observation[]): Wron
 		const mastered = successfulDays.length >= 4;
 		progress.set(key, { occurrences: group.count, dueAt, mastered });
 	}
-	return misses.map(({ wrong }) => ({ ...wrong, ...(progress.get(wrongGroup(wrong))
+	return misses.map(({ date, wrong }) => ({ ...wrong, createdAt: date, ...(progress.get(wrongGroup(wrong))
 		?? { occurrences: 1, dueAt: null, mastered: false }) }));
 }
 

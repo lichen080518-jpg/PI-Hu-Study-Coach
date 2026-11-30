@@ -245,6 +245,7 @@ export interface Attempt {
 }
 
 export interface Wrong {
+	createdAt: string;
 	examId: string | null;
 	worksheetId: string | null;
 	itemId: string;

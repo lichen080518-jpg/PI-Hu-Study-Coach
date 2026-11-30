@@ -1,7 +1,7 @@
 import { read, send, submissionKey } from "./api.js";
 import { examTable } from "./dashboard.js";
 import { createQuestionImageViewer } from "./question-image.js";
-import { bindForm, bindRecordDeletion, correctionReviewFacts, deleteRecordButton, empty, escape, examCounts, examStatus, learningAdviceFacts, option, pageHeader,
+import { bindForm, bindRecordDeletion, correctionReviewFacts, deleteRecordButton, empty, escape, examCounts, examStatus, fullDateLabel, learningAdviceFacts, option, pageHeader,
 	processIssueFacts, processIssueStatus, scoreLabel, subjectOptions, subjects, verdictLabels, verdictStatus } from "./ui.js";
 
 const fileTypes = "image/jpeg,image/png,image/webp,application/pdf";
@@ -125,7 +125,7 @@ export function renderExam(container, exam, session, skills, options) {
 		? `<span class="muted small">有分值的题目 ${scoreLabel(exam.obtained)} / ${scoreLabel(exam.possible)} 分</span>` : "";
 	const retryActions = retryable ? `<a id="retry-model-settings" class="button plain" href="#settings?exam=${id}"${session.visionAvailable ? " hidden" : ""}>模型设置</a><button class="button ${exam.status === "failed" ? "primary" : "secondary"}" id="retry-exam" type="button">重新批改</button>` : "";
 	const actions = `<div class="row"><a class="button secondary" href="#exams">返回试卷列表</a>${retryActions}${reviewer ? deleteRecordButton("exams", exam) : ""}</div>`;
-	container.innerHTML = `<div class="page">${pageHeader(exam.title, subjects[exam.subject], actions)}
+	container.innerHTML = `<div class="page">${pageHeader(exam.title, `${subjects[exam.subject]} · 上传于 ${fullDateLabel(exam.createdAt)}`, actions)}
 		<div class="row"><span id="paper-status" role="status">${examStatus(exam.status)}</span>${counts}${points}</div>
 		${exam.error ? `<p class="notice text-wrap">${escape(exam.error)}</p>` : ""}
 		${retryable ? `<p class="muted small">重新批改会使用已上传的原卷。${cloud ? "当前模型会将试卷图片发送给 OpenAI 处理。" : ""}</p>` : ""}

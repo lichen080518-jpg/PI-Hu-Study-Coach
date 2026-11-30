@@ -1,6 +1,6 @@
 import { read, send } from "./api.js";
 import { createQuestionImages } from "./question-image.js";
-import { correctionReviewFacts, dateLabel, empty, escape, examCounts, examStatus, learningAdviceFacts, option, pageHeader, processIssueFacts, processIssueStatus, scoreLabel, subjectOptions, subjects, table,
+import { correctionReviewFacts, dateLabel, empty, escape, examCounts, examStatus, fullDateLabel, learningAdviceFacts, option, pageHeader, processIssueFacts, processIssueStatus, scoreLabel, subjectOptions, subjects, table,
 	wrongCauseCategories, wrongQuestionTypes } from "./ui.js";
 
 export function renderOverview(container, dashboard, session) {
@@ -19,7 +19,7 @@ export function renderOverview(container, dashboard, session) {
 				<div id="trend-view" class="stack"></div>
 			</section>
 			<section class="panel"><div class="panel-head"><h2>待做练习</h2><a class="button plain" href="#practice">查看全部</a></div>
-				${unfinished.length ? `<div class="list">${unfinished.map((sheet) => `<div class="list-row"><div><a href="#practice/${encodeURIComponent(sheet.id)}">${escape(sheet.title)}</a><p class="muted small">${subjects[sheet.subject]} · ${sheet.questionCount} 题</p></div></div>`).join("")}</div>` : empty("暂无待做练习。可以在复练卷页生成练习。")}
+				${unfinished.length ? `<div class="list">${unfinished.map((sheet) => `<div class="list-row"><div><a href="#practice/${encodeURIComponent(sheet.id)}">${escape(sheet.title)}</a><p class="muted small">${subjects[sheet.subject]} · ${sheet.questionCount} 题 · 生成于 ${fullDateLabel(sheet.createdAt)}</p></div></div>`).join("")}</div>` : empty("暂无待做练习。可以在复练卷页生成练习。")}
 			</section>
 		</div>
 		<section class="panel"><div class="panel-head"><h2>最近试卷</h2><a class="button plain" href="#exams">全部试卷</a></div>${examTable(recent)}</section>
@@ -40,7 +40,7 @@ export function renderOverview(container, dashboard, session) {
 
 export function examTable(exams, rowAction) {
 	return table(["试卷", "科目", "上传日期", "状态", "批改结果", ...(rowAction ? ["操作"] : [])], exams.map((exam) => [
-		`<a href="#exams/${encodeURIComponent(exam.id)}">${escape(exam.title)}</a>`,
+		`<a href="#exams/${encodeURIComponent(exam.id)}">${escape(exam.title)}</a><p class="muted small">上传于 ${fullDateLabel(exam.createdAt)}</p>`,
 		subjects[exam.subject], dateLabel(exam.createdAt), examStatus(exam.status),
 		examCounts(exam) || "—",
 		...(rowAction ? [rowAction(exam)] : []),
@@ -180,7 +180,7 @@ export function renderWrong(container, dashboard, skills, session, notice) {
 			const question = `第 ${escape(item.number)} 题`;
 			return `<div class="exam-item-source" data-wrong-card="${escape(key)}"><button class="button plain small" type="button" data-wrong-analysis
 				aria-label="${action} · ${question}"${busy ? " disabled" : ""}>${action}</button>
-				<details class="details-card" data-wrong-key="${escape(key)}"${opened.has(key) ? " open" : ""}><summary>${subjects[item.subject]} · ${escape(label ?? wrongQuestionTypes[item.questionType] ?? "待归类")} · ${escape(item.number)}题 ${processIssueStatus(item.processIssue, item.answerVerdict)}${pending ? ' <span class="status pending">待识别</span>' : ""}</summary><div class="stack">
+				<details class="details-card" data-wrong-key="${escape(key)}"${opened.has(key) ? " open" : ""}><summary><span class="muted small">${fullDateLabel(item.createdAt)} · </span>${subjects[item.subject]} · ${escape(label ?? wrongQuestionTypes[item.questionType] ?? "待归类")} · ${escape(item.number)}题 ${processIssueStatus(item.processIssue, item.answerVerdict)}${pending ? ' <span class="status pending">待识别</span>' : ""}</summary><div class="stack">
 				<p class="form-error small" data-analysis-error role="alert"${error ? "" : " hidden"}>${escape(error)}</p>
 				${source ? `<p class="muted small">${item.teacherAnalysis ? "老师批改 · " : ""}${escape(source)}</p>` : ""}
 				<p class="text-wrap">${escape(item.prompt)}</p>${questionImage(item)}
