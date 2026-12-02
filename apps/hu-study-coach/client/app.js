@@ -1,9 +1,11 @@
-import { read, send } from "./api.js";
+import { clearClientSession, isNativeClient, read, send } from "./api.js";
+import { initializeConnection } from "./connection.js";
 import { renderOverview, renderWrong } from "./dashboard.js";
 import { renderModelSettings } from "./model-settings.js";
 import { renderExam, renderExams, renderUpload } from "./papers.js";
 import { renderTeacherCollection, renderTeacherPaper, teacherPaperHref } from "./teacher-collection.js";
 import { renderTutor } from "./tutor.js";
+import { getNativePlatform } from "./platform.js";
 import { bindForm, empty, pageHeader, subjects } from "./ui.js";
 import { renderWorksheet, renderWorksheets } from "./worksheets.js";
 
@@ -91,11 +93,11 @@ async function renderRoute(focus = false) {
 							return renderRoute();
 						}
 					};
-					renderTeacherPaper(main, detail, session, skills, { notice, refresh, item: itemId, page: Number(query.get("page")) });
+					cleanup = renderTeacherPaper(main, detail, session, skills, { notice, refresh, item: itemId, page: Number(query.get("page")) });
 				} else if (teacherCollection) {
 					const subject = query.get("subject");
 					renderTeacherCollection(main, dashboard.teacherPapers, session, Object.hasOwn(subjects, subject) ? subject : "math");
-				} else renderWrong(main, dashboard, skills, session, options.notice);
+				} else cleanup = renderWrong(main, dashboard, skills, session, options.notice);
 				break;
 			case "exams":
 				if (id === "upload") {
@@ -176,10 +178,13 @@ async function showApp(access) {
 		const button = event.currentTarget;
 		button.disabled = true;
 		try {
-			await read("/logout", { method: "POST" });
+			await read("/logout", { method: "POST", ...(isNativeClient() ? { signal: AbortSignal.timeout(8_000) } : {}) });
 			showLogin();
-		} catch (error) { notice(error.message); }
-		finally { button.disabled = false; }
+		} catch (error) { notice(isNativeClient() ? "已在本机退出登录。" : error.message); }
+		finally {
+			if (isNativeClient()) { clearClientSession(); showLogin(); }
+			button.disabled = false;
+		}
 	});
 	await renderRoute(true);
 }
@@ -192,10 +197,11 @@ function renderFailure(error, retry) {
 
 async function connect() {
 	try {
-		const access = await read("/session");
+		const access = await read("/session", isNativeClient() ? { signal: AbortSignal.timeout(12_000) } : undefined);
 		if (access.role) await showApp(access);
 		else showLogin();
 	} catch (error) {
+		if (error.name === "AbortError") return;
 		renderFailure(error, connect);
 	}
 }
@@ -206,4 +212,42 @@ document.querySelector(".skip-link").addEventListener("click", (event) => {
 	event.preventDefault();
 	main.focus();
 });
-await connect();
+const native = getNativePlatform();
+// A manufacturer's WebView can be older than its Android version; check the APIs at the native platform boundary.
+const clientSupported = !native || [AbortSignal.any, AbortSignal.timeout, AbortSignal.prototype.throwIfAborted,
+	crypto.randomUUID, document.createElement("dialog").showModal].every((feature) => typeof feature === "function");
+if (clientSupported) initializeConnection(notice);
+if (native && clientSupported) {
+	native.onResume(() => {
+		if (document.querySelector("dialog[open]") || main.querySelector("form[data-dirty]")) return;
+		if (!session?.role) return;
+		const active = document.activeElement;
+		if (active?.matches("input, textarea, select") || route().section === "tutor") return;
+		// Preserve forms and unsent answers; detail/list screens can safely refresh their server-owned state.
+		const current = route();
+		if (current.section === "settings" || current.id === "upload" || current.section === "practice" && current.id || current.id === "collect") return;
+		void renderRoute();
+	});
+	native.onBack(() => {
+		const dialog = [...document.querySelectorAll("dialog[open]")].at(-1);
+		if (dialog) {
+			if (dialog.dispatchEvent(new Event("cancel", { cancelable: true }))) dialog.close();
+			return;
+		}
+		if (!session?.role || !location.hash || location.hash === "#overview") { void native.minimize(); return; }
+		const current = route();
+		location.hash = current.id ? `#${current.section}` : "#overview";
+	});
+}
+for (const event of ["input", "change"]) {
+	main.addEventListener(event, (event) => {
+		const form = event.target.closest("form");
+		if (form) form.dataset.dirty = "";
+	});
+}
+if (clientSupported) await connect();
+else {
+	main.setAttribute("aria-busy", "false");
+	main.innerHTML = `<section class="panel sign-in">${pageHeader("需要更新系统网页组件")}
+		<p>当前系统的网页组件缺少沪学伴需要的能力。Android 请更新 Android System WebView 或厂商网页组件后重试；iPhone 需要 iOS 17.4 或更新版本。</p></section>`;
+}

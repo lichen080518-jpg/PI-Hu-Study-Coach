@@ -1,4 +1,4 @@
-import { send } from "./api.js";
+import { isNativeClient, openDocument, resourceUrl, send } from "./api.js";
 import { bindForm, bindRecordDeletion, dateLabel, deleteRecordButton, difficulties, empty, escape, examStatus, fullDateLabel, learningAdviceFacts, modes, option,
 	pageHeader, processIssueFacts, processIssueStatus, scoreLabel, subjectOptions, subjects, table } from "./ui.js";
 
@@ -15,7 +15,7 @@ export function renderWorksheets(container, { worksheets, wrong, exams, teacherP
 			${table(["试卷", "类型", "题量", "生成日期", "状态", ...(reviewer ? ["操作"] : [])], worksheets.map((sheet) => {
 				const id = encodeURIComponent(sheet.id);
 				return [
-					`<a href="#practice/${id}">${escape(sheet.title)}</a><p class="muted small">生成于 ${fullDateLabel(sheet.createdAt)}</p><div><a class="button plain" href="/api/worksheets/${id}/pdf/student?download=1">导出 PDF</a></div>`,
+					`<a href="#practice/${id}">${escape(sheet.title)}</a><p class="muted small">生成于 ${fullDateLabel(sheet.createdAt)}</p><div>${pdfLink(`/worksheets/${id}/pdf/student?download=1`, isNativeClient() ? "导出 / 分享 PDF" : "导出 PDF", `${sheet.title} · 学生卷.pdf`, { style: "plain", action: "share" })}</div>`,
 					modes[sheet.mode], sheet.questionCount, dateLabel(sheet.createdAt),
 					sheet.submitted ? '<span class="status good">已提交</span>' : paperBySheet.has(sheet.id) ? examStatus(paperBySheet.get(sheet.id)) : '<span class="status pending">待作答</span>',
 					...(reviewer ? [deleteRecordButton("worksheets", sheet)] : []),
@@ -33,6 +33,7 @@ export function renderWorksheets(container, { worksheets, wrong, exams, teacherP
 			</fieldset></fieldset>
 			<p class="form-error" role="alert"></p><div><button class="button primary" type="submit">生成练习卷</button></div></form></section></div></div>`;
 	if (reviewer) bindRecordDeletion(container, "worksheets", notice, reload);
+	bindPdfLinks(container, notice);
 	const form = container.querySelector("#generate");
 	const controls = form.querySelector("fieldset");
 	bindWrongSelection(form, eligibleWrong, [...exams, ...teacherPapers, ...worksheets]);
@@ -133,11 +134,12 @@ export function renderWorksheet(container, sheet, session, skills, options) {
 		${pageHeader(sheet.title, `${subjects[sheet.subject]} · ${modes[sheet.mode]} · ${sheet.questionCount} 题 · 生成于 ${fullDateLabel(sheet.createdAt)}`,
 			`<div class="row"><a class="button secondary" href="#practice">返回练习列表</a>${reviewer ? deleteRecordButton("worksheets", sheet) : ""}</div>`)}
 		<div class="row">
-			<a class="button primary" href="/api/worksheets/${id}/pdf/student?download=1">导出学生卷 PDF</a>
-			<a class="button secondary" href="/api/worksheets/${id}/pdf/student" target="_blank" rel="noopener">预览学生卷 PDF</a>
-			${submitted || paperPublished || session.role === "reviewer" ? `<a class="button secondary" href="/api/worksheets/${id}/pdf/solutions" target="_blank" rel="noopener">答案与解析 PDF</a>` : ""}
+			${pdfLink(`/worksheets/${id}/pdf/student?download=1`, isNativeClient() ? "导出 / 分享学生卷 PDF" : "导出学生卷 PDF", `${sheet.title} · 学生卷.pdf`, { style: "primary", action: "share" })}
+			${pdfLink(`/worksheets/${id}/pdf/student`, "预览学生卷 PDF", `${sheet.title} · 学生卷.pdf`)}
+			${submitted || paperPublished || session.role === "reviewer" ? pdfLink(`/worksheets/${id}/pdf/solutions`, "答案与解析 PDF", `${sheet.title} · 答案与解析.pdf`) : ""}
 			${submitted || paper ? "" : `<a class="button secondary" href="#exams/upload?worksheet=${id}">上传纸面作答</a>`}
 		</div>
+		${isNativeClient() ? '<p class="muted small">可通过系统分享保存 PDF，或在 PDF 查看器中选择打印。</p>' : ""}
 		${uncovered.length ? `<p class="notice">这份练习卷未覆盖 ${escape(uncovered.join("、"))}。</p>` : ""}
 		${paper ? `<section class="panel"><div class="panel-head"><h2>纸面作答</h2>${examStatus(paper.status)}</div><div><a class="button secondary" href="#exams/${encodeURIComponent(paper.id)}">查看纸卷批改</a></div></section>` : ""}
 		<section class="panel"><h2>${submitted ? "作答结果" : "在线作答"}</h2>
@@ -145,6 +147,7 @@ export function renderWorksheet(container, sheet, session, skills, options) {
 		</section>
 	</div>`;
 	if (reviewer) bindRecordDeletion(container, "worksheets", options.notice, () => { location.hash = "practice"; });
+	bindPdfLinks(container, options.notice);
 	bindForm(container, "#worksheet-attempt", async (data) => {
 		const responses = sheet.questions.map((question) => ({ questionId: question.id, response: data.get(question.id)?.trim() ?? "" }));
 		await send(`/worksheets/${id}/attempts`, "POST", { responses, assisted: data.has("assisted") });
@@ -165,6 +168,31 @@ export function renderWorksheet(container, sheet, session, skills, options) {
 		options.notice("复核评分已保存。");
 		await options.reload();
 	});
+}
+
+function pdfLink(path, label, fileName, { style = "secondary", action = "preview" } = {}) {
+	return `<a class="button ${style}" href="${escape(resourceUrl(path))}" target="_blank" rel="noopener" data-pdf-path="${escape(path)}"
+		data-pdf-name="${escape(fileName)}" data-pdf-action="${action}">${label}</a>`;
+}
+
+function bindPdfLinks(container, notice) {
+	if (!isNativeClient()) return;
+	for (const link of container.querySelectorAll("[data-pdf-path]")) {
+		link.addEventListener("click", async (event) => {
+			event.preventDefault();
+			if (link.getAttribute("aria-disabled") === "true") return;
+			const label = link.textContent;
+			link.setAttribute("aria-disabled", "true");
+			link.textContent = "正在准备 PDF…";
+			try {
+				await openDocument(link.dataset.pdfPath, { fileName: link.dataset.pdfName, action: link.dataset.pdfAction });
+			} catch (error) { if (link.isConnected) notice(error.message); }
+			finally {
+				link.textContent = label;
+				link.removeAttribute("aria-disabled");
+			}
+		});
+	}
 }
 
 function attemptForm(sheet, role) {

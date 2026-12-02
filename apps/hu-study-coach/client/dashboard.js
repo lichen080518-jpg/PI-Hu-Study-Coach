@@ -165,6 +165,7 @@ export function renderWrong(container, dashboard, skills, session, notice) {
 		const items = subjectItems.filter((item) => (!type.value || type.value === (item.questionType ?? "unknown"))
 			&& (!cause.value || cause.value === (item.causeCategory ?? "unknown")));
 		visibleItems = new Map(items.map((item) => [`${item.examId ?? item.worksheetId}:${item.itemId}`, item]));
+		questionImage.reset();
 		list.innerHTML = items.length ? `<div class="stack">${[...visibleItems].map(([key, item]) => {
 			const exam = item.examId ? encodeURIComponent(item.examId) : null;
 			const worksheet = item.worksheetId ? encodeURIComponent(item.worksheetId) : null;
@@ -243,6 +244,7 @@ export function renderWrong(container, dashboard, skills, session, notice) {
 	});
 	for (const filter of [selector, type, cause]) filter.addEventListener("change", update);
 	update();
+	return () => questionImage.dispose();
 }
 
 function classificationOptions(labels, all) {

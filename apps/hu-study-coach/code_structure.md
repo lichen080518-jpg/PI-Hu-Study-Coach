@@ -16,10 +16,17 @@
 
 ```mermaid
 flowchart TB
-    subgraph CLIENT["手机 / 电脑浏览器：client/"]
+    subgraph CLIENT["共享网页：client/，浏览器或 App WebView"]
         UI["页面与路由<br/>app.js、papers.js、dashboard.js<br/>worksheets.js、teacher-collection.js<br/>tutor.js、model-settings.js"]
         API["HTTP 与流式事件封装<br/>api.js"]
         UI --> API
+    end
+
+    subgraph MOBILE["Capacitor 手机容器：mobile/"]
+        SHELL["仅内置连接/错误页<br/>shell/、vite.config.js"]
+        BRIDGE["document-start 注入原生桥<br/>src/main.js、src/native-runtime.js"]
+        NATIVE["相机 / 相册 / 文件 / 分享<br/>App 恢复前台与返回键"]
+        UI -->|"client/platform.js"| BRIDGE --> NATIVE
     end
 
     subgraph SERVER["Node.js / Fastify：server/src/"]
@@ -70,7 +77,10 @@ flowchart TB
         CHROME["本机 Chromium / Edge / Chrome"]
     end
 
-    API -->|"同源 /api HTTP、SSE"| ROUTES
+    ROUTES -->|"浏览器和 App 均加载 client/<br/>HTML / JS / CSS：no-store"| UI
+    SHELL -->|"仅匿名 GET /api/session 探测使用精确 CORS"| ROUTES
+    SHELL -.->|"原生保存地址后导航至电脑 HTTPS 页面"| UI
+    API -->|"同源业务 API<br/>浏览器 Cookie / App 内存 Bearer"| ROUTES
     RUN --> PI --> MODEL
     STORE --> DB
     IMAGES --> FILES
@@ -79,7 +89,7 @@ flowchart TB
 
 图中展示主要调用和数据流。路由从 Store 读取快照再传给统计或 PDF 模块；`analytics.ts` 和 `pdf.ts` 自身不访问数据库。
 
-装配入口是 [server/src/app.ts](server/src/app.ts)：它创建 Store、凭据管理器、模型设置、认证、练习生成器和批改任务执行器，再把同一个实例传给相关路由。该文件同时向浏览器提供 `client/` 的静态资源。当前客户端无需独立前端服务。
+装配入口是 [server/src/app.ts](server/src/app.ts)：它创建 Store、凭据管理器、模型设置、认证、练习生成器和批改任务执行器，再把同一个实例传给相关路由。该文件同时向浏览器和 App WebView 提供 `client/` 的静态资源，`security.ts` 为 HTML、JavaScript 和 CSS 设置 `Cache-Control: no-store`。当前客户端无需独立前端服务；修改 `client/` 后刷新页面即可取得新版。
 
 启动入口是 [server/src/main.ts](server/src/main.ts)：负责端口、启动日志和退出信号。`Server runtime` 日志记录 PID、启动时间、源码目录、`server/src/*.ts` 的 SHA-256 指纹以及图片超时配置，供核对运行版本。
 
@@ -91,7 +101,10 @@ flowchart TB
 |---|---|
 | [client/index.html](client/index.html)、[styles.css](client/styles.css) | 页面骨架、导航、手机与电脑布局 |
 | [client/app.js](client/app.js) | Hash 路由、登录态、页面数据加载、过期响应保护、离页清理 |
-| [client/api.js](client/api.js) | Fetch 封装、错误和会话过期处理、SSE 解析、上传幂等编号 |
+| [client/api.js](client/api.js) | 浏览器/App 统一请求、会话代次与取消、受保护图片/PDF、认证 Fetch SSE、上传幂等编号 |
+| [client/platform.js](client/platform.js) | 原生能力注入点；普通浏览器返回空适配器 |
+| [client/connection.js](client/connection.js) | 远程业务页的「服务连接」与「刷新页面」入口，离页前检查未提交内容；地址探测与保存由本地壳负责 |
+| [client/photo-input.js](client/photo-input.js) | 上传页共用的原生拍照、相册按钮及文件回传 |
 | [client/papers.js](client/papers.js) | 上传和排序原卷、批改详情、状态监听、改判/忽略、重批及差异展示 |
 | [client/dashboard.js](client/dashboard.js) | 总览、Canvas 曲线与表格、错题筛选、题型/错因统计、逐题重分析 |
 | [client/teacher-collection.js](client/teacher-collection.js) | 老师已批改原卷上传、框选收录、图片分析与重试、原答和订正展示 |
@@ -107,7 +120,7 @@ flowchart TB
 |---|---|
 | [server/src/main.ts](server/src/main.ts) | 进程启动、源码指纹、监听端口、退出信号 |
 | [server/src/app.ts](server/src/app.ts) | `buildApp()` 装配依赖、注册路由、静态资源和关闭钩子 |
-| [server/src/security.ts](server/src/security.ts) | 学生/复核人口令登录、Cookie 会话、权限、来源校验和登录限流 |
+| [server/src/security.ts](server/src/security.ts) | 学生/复核人口令登录、浏览器 Cookie / App Bearer 隔离；本地壳匿名探测的精确 CORS、业务同源校验、权限、登录限流及 CSP |
 | [server/src/http.ts](server/src/http.ts) | 输入解析、HTTP 错误、试卷对外视图、SSE 和文件响应头 |
 | [server/src/contracts.ts](server/src/contracts.ts) | 试卷、题目、练习、分析结果等类型与 Zod 约束 |
 | [server/src/store.ts](server/src/store.ts) | SQLite 读写、原子认领、租约、版本条件更新、批改历史、排期去重 |
@@ -145,6 +158,25 @@ flowchart TB
 | [server/src/pdf.ts](server/src/pdf.ts) | 已保存练习卷 → HTML → 本机浏览器 → A4 PDF |
 
 Pi 对应仓库中的 [packages/agent](../../packages/agent) 与 [packages/ai](../../packages/ai)。本应用通过 [server/package.json](server/package.json) 固定依赖已安装的 `@earendil-works/pi-agent-core` 和 `@earendil-works/pi-ai` 1.5.2；运行时加载 `server/node_modules` 中的包。直接修改根仓库的 Pi 源码不会自动替换本应用已安装的包。
+
+### 2.4 手机原生容器
+
+| 文件 / 目录 | 职责 |
+|---|---|
+| [mobile/shell/](mobile/shell/) | 本地连接/错误页，校验 HTTPS 地址、匿名探测 `/api/session`，调用原生连接接口 |
+| [mobile/vite.config.js](mobile/vite.config.js) | 只构建 `native-runtime.js` 并复制本地 `shell/`；检查不包含 `client/` 业务代码 |
+| [mobile/src/main.js](mobile/src/main.js) | 原生运行时构建入口，不导入 `client/app.js` |
+| [mobile/src/native-runtime.js](mobile/src/native-runtime.js) | Camera 原图、文件缓存、认证 PDF 下载、预览/分享、外链及生命周期 |
+| [mobile/capacitor.config.json](mobile/capacitor.config.json) | App ID、名称、壳资源目录、最低 WebView 版本和 `HuStudyShell/1` 附加 UA |
+| [MainActivity.java](mobile/android/app/src/main/java/cn/huxueban/coach/MainActivity.java)、[HuStudyShellPlugin.java](mobile/android/app/src/main/java/cn/huxueban/coach/HuStudyShellPlugin.java) | Android 启动、地址存储、壳接口和文档开始时的桥接注入 |
+| [HuStudyWebViewClient.java](mobile/android/app/src/main/java/cn/huxueban/coach/HuStudyWebViewClient.java)、[ServerOrigin.java](mobile/android/app/src/main/java/cn/huxueban/coach/ServerOrigin.java) | Android HTTPS 地址解析、精确来源导航和加载失败处理 |
+| [HuStudyShellViewController.swift](mobile/ios/App/App/HuStudyShellViewController.swift)、[HuStudyShellPlugin.swift](mobile/ios/App/App/HuStudyShellPlugin.swift) | iOS 容器初始化、地址存储、壳接口和 document-start 桥接注入 |
+| [HuStudyWebViewDelegate.swift](mobile/ios/App/App/HuStudyWebViewDelegate.swift)、[HuStudyServerOrigin.swift](mobile/ios/App/App/HuStudyServerOrigin.swift) | iOS 精确来源导航、桥消息来源检查、HTTPS 地址解析和加载失败处理 |
+| [mobile/android/](mobile/android/)、[mobile/ios/](mobile/ios/) | 原生工程、权限、CA 信任设置、图标及隐私声明；iOS 在 Mac 构建签名 |
+
+当前壳版本为 `0.2.0`，两端构建号为 `2`。安装包只含连接/错误页与桥接运行时，原生层读取本地保存的 HTTPS 地址后加载电脑提供的整站。Android 使用 `SharedPreferences`，iOS 使用 `UserDefaults` 保存地址，不保存登录 token。原生代码在文档开始时注入桥接，再执行服务端业务脚本；导航以协议、主机和端口共同限定信任范围，TLS 或主页加载失败则回本地连接页。
+
+从旧版内置页面升级需要重新安装一次；之后业务页面更新只需 App「刷新页面」，新增原生能力、权限或本地壳变更才需重打包。模型、数据库及出题仍在电脑。无法安装 APK 的 HarmonyOS 7 所需 ArkWeb/ArkTS 原生壳尚未实现。
 
 ## 3. 多任务与多试卷如何调度
 
@@ -278,7 +310,7 @@ sequenceDiagram
 
 图中 `par` 表示异步操作可以在模型等待期间交错进行，不表示创建了多个批改线程。示例假定首次 `wake()` 时执行器空闲，且没有其他更早的候选卷。
 
-客户端 `watchExam()` 使用 EventSource。服务端状态连接 90 秒后结束，由 EventSource 重连；客户端另每 12 秒 GET 详情作兜底。离页关闭连接和轮询。界面收到的是**试卷状态**，当前没有逐页百分比或模型 token 推送；模型活动日志写入服务日志，租约心跳也不会作为页面进度发送。
+客户端 `api.watchExam()` 使用带认证的 Fetch 读取 SSE，浏览器和 App 共用。服务端状态连接 90 秒后结束，客户端在 3 秒后重连；另每 12 秒 GET 详情作兜底。离页取消连接和轮询。界面收到的是**试卷状态**，当前没有逐页百分比或模型 token 推送；模型活动日志写入服务日志，租约心跳也不会作为页面进度发送。
 
 重新批改沿用同一个队列：
 
@@ -520,7 +552,7 @@ sequenceDiagram
 
 `getTutor()` 定义在 `app.ts`。整卷批改和整次练习生成开始时取得一次当前实例，期间不切换；后续开始的请求或下一份认领的试卷才使用新选择。图片超时参数来自启动环境，不是网页热更新配置。
 
-访问应用的口令登录与 OpenAI 账号授权是两套流程：前者由 `security.ts` 管理 Cookie/SQLite 会话；后者由 `codex-login.ts → Pi OAuth → codex-auth.ts` 管理。Codex 凭据只在主机保存，授权文件优先使用显式配置，其次已有 Pi 授权文件，否则使用数据目录文件。
+访问应用的口令登录与 OpenAI 账号授权是两套流程：前者由 `security.ts` 管理 Cookie 或 Bearer/SQLite 会话；后者由 `codex-login.ts → Pi OAuth → codex-auth.ts` 管理。Codex 凭据只在主机保存，授权文件优先使用显式配置，其次已有 Pi 授权文件，否则使用数据目录文件。
 
 ### 8.2 对话如何逐段返回与停止
 
@@ -576,6 +608,8 @@ sequenceDiagram
 | 正在批改的页级中间结果 | 当前进程内存；整卷完成才持久化 |
 | 出题/单题分析的执行状态 | 进程内 Promise、Set 或计数器；不具备通用持久化任务恢复 |
 | 聊天历史 | 当前客户端页面内存 |
+| App 服务地址 | Android `SharedPreferences` / iOS `UserDefaults`，仅地址持久保存 |
+| App 登录 token | 当前页面内存；刷新、退出或页面被系统结束后重新登录，不回退使用浏览器 Cookie |
 
 默认数据根目录是 `server/data/`，可由 `TUTOR_DATA_DIR` 改变。应用按同一份学生学习数据提供手机和电脑访问；当前没有按用户拆分的调度队列。
 
@@ -594,4 +628,56 @@ sequenceDiagram
 | 模型配置何时生效 | `model-settings.ts` → 各任务取 `getTutor()` 的位置 |
 | 服务是否加载当前源码 | `main.ts` 的 `Server runtime / sourceHash` 与监听进程 |
 
-当前回归验证入口位于 [server/test/workflow.test.ts](server/test/workflow.test.ts)、[grading-timeouts.test.ts](server/test/grading-timeouts.test.ts)、[grading-runtime.test.ts](server/test/grading-runtime.test.ts)。执行方式见 README 的“验证”。
+当前回归验证入口位于 [server/test/workflow.test.ts](server/test/workflow.test.ts)、[grading-timeouts.test.ts](server/test/grading-timeouts.test.ts)、[grading-runtime.test.ts](server/test/grading-runtime.test.ts)。手机接入另由 [mobile-security.test.ts](server/test/mobile-security.test.ts)、[mobile-client.test.mjs](server/test/mobile-client.test.mjs) 和 [client/test/api.test.js](client/test/api.test.js) 覆盖。执行方式见 README 的“验证”。
+
+## 10. 交互时序：手机连接、认证资源与原生 PDF
+
+```mermaid
+sequenceDiagram
+    participant L as mobile/shell 本地连接页
+    participant N as Android / iOS 原生壳
+    participant U as 电脑提供的 client 页面
+    participant A as client/api.js
+    participant S as server/security.ts
+    participant R as 试卷与PDF路由
+    participant OS as 手机系统
+
+    OS->>N: 启动 App，读取本地保存的服务地址
+    opt 未配置或需要修改地址
+        N->>L: 显示本地连接/错误页
+        L->>S: GET /api/session，mobile标识 + 本地Origin，无Cookie/Authorization
+        S-->>L: 精确CORS，role=null
+        L->>N: connect(确认的HTTPS origin)
+        N->>N: 本地保存地址
+    end
+    N->>S: 导航至配置的电脑HTTPS地址，加载HTML
+    alt TLS或主页加载失败
+        N->>L: 重建本地连接页，显示错误并允许重试
+    else 成功加载受信任页面
+        S-->>U: HTML，Cache-Control:no-store
+        N-->>U: document-start注入Capacitor及native-runtime.js
+        U->>S: 加载电脑上的client JS/CSS，no-store
+        U->>A: 学生/复核人口令登录
+        A->>S: 同源POST /api/login，mobile标识 + HTTPS Origin
+        S-->>A: sessionToken，仅App响应返回
+        Note over A,S: token仅存当前页面内存；SQLite仅存哈希，12小时有效；不使用浏览器Cookie
+        A->>R: 同源Fetch，Bearer + mobile标识，数据 / 图片 / SSE
+        R-->>A: 受权限保护的结果
+        opt 打开或分享练习卷
+            U->>A: openDocument(path, action)
+            A->>N: HTTPS URL + 认证头 + 当前会话signal
+            N->>R: FileTransfer下载，Bearer + mobile标识 + 电脑HTTPS Origin
+            R-->>N: PDF文件
+            N->>N: 确认未切换服务或退出，保存缓存
+            N->>OS: FileViewer预览 或 Share分享
+        end
+    end
+```
+
+只有本地连接页使用 Android `https://localhost` / iOS `capacitor://localhost`。服务端仅在配置 HTTPS `TUTOR_PUBLIC_ORIGIN` 后，为这两个精确来源的匿名 `GET /api/session` 和对应预检返回 CORS；不开放本地来源的登录、上传、图片、SSE 或 PDF 业务通道。
+
+业务页面来自配置的电脑地址，API 与页面同源，不需要 CORS。请求中的 Origin 必须与 `TUTOR_PUBLIC_ORIGIN` 完全一致，含端口；同源 GET/HEAD 的 Fetch 没有 Origin 时，还必须携带浏览器生成的 `Sec-Fetch-Site: same-origin` 和 `Sec-Fetch-Mode: same-origin`。客户端因此使用 `mode: "same-origin"`；原生 FileTransfer 显式发送电脑 HTTPS Origin。服务端不接受 URL 中的会话 token，带 mobile 标识时仅按 Bearer 鉴权，不回退读取 Cookie，Host 校验保持精确匹配。
+
+原生壳的附加 UA `HuStudyShell/1` 仅用于收紧页面 CSP 为 `frame-src 'none'`，防止框架继承原生桥；它不参与认证。普通浏览器保留 `frame-src 'self'` 用于同源 PDF 预览。脚本策略不放开 `unsafe-inline` 或 `unsafe-eval`；App PDF 通过原生下载和查看器打开。
+
+每次切换服务、退出或建立新 App 会话都会推进客户端会话代次并取消旧请求。旧请求的成功结果和 401 都不能影响新连接；原生文件下载也在完成或失败后检查取消状态。切后台不取消已受理的整卷任务，恢复前台刷新服务端状态，同时保护未提交的表单。「刷新页面」重新取得电脑上的 HTML/JS/CSS，清除页面内存登录与未提交内容；「服务连接」返回本地设置页，保留原地址供编辑。

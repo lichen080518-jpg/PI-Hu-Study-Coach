@@ -1,5 +1,6 @@
-import { read, send, submissionKey } from "./api.js";
+import { isNativeClient, loadImage, openDocument, read, resourceUrl, send, submissionKey, watchExam as watchExamEvents } from "./api.js";
 import { examTable } from "./dashboard.js";
+import { bindNativePhotos, nativePhotoControls } from "./photo-input.js";
 import { createQuestionImageViewer } from "./question-image.js";
 import { bindForm, bindRecordDeletion, correctionReviewFacts, deleteRecordButton, empty, escape, examCounts, examStatus, fullDateLabel, learningAdviceFacts, option, pageHeader,
 	processIssueFacts, processIssueStatus, scoreLabel, subjectOptions, subjects, verdictLabels, verdictStatus } from "./ui.js";
@@ -28,7 +29,7 @@ export function renderUpload(container, session, worksheet, subject) {
 			<div class="form-grid"><label class="field">试卷名称<input name="title" value="${worksheet ? `${escape(worksheet.title)} · 纸面作答` : ""}" maxlength="120" required /></label>
 				${worksheet ? `<div class="field"><b>科目</b><p>${subjects[worksheet.subject]}</p></div>` : `<label class="field">科目<select name="subject" aria-label="科目">${subjectOptions(subject)}</select></label>`}</div>
 			<div class="dropzone"><label for="upload-files">添加文件</label><input id="upload-files" type="file" accept="${fileTypes}" multiple />
-				<label for="upload-photo" class="small">拍摄一页</label><input id="upload-photo" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" />
+				${nativePhotoControls() || '<label for="upload-photo" class="small">拍摄一页</label><input id="upload-photo" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" />'}
 				<p class="muted small">支持 JPG、PNG、WebP 和 PDF。最多 12 个文件，单个文件最多 12 MiB，合计最多 48 MiB。</p></div>
 			<div id="upload-list" aria-live="polite"></div>
 			${worksheet ? '<p class="muted small">批改时会使用此练习卷的参考答案。</p>' : '<details class="details-card"><summary>附参考答案（可选）</summary><div><label class="field">参考答案<textarea name="referenceText" rows="4" maxlength="24000"></textarea></label></div></details>'}
@@ -73,6 +74,7 @@ export function renderUpload(container, session, worksheet, subject) {
 			input.value = "";
 		});
 	}
+	bindNativePhotos(form, addFiles);
 	const dropzone = form.querySelector(".dropzone");
 	dropzone.addEventListener("dragover", (event) => {
 		event.preventDefault();
@@ -141,7 +143,7 @@ export function renderExam(container, exam, session, skills, options) {
 		</div>
 	</div>`;
 	if (reviewer) bindRecordDeletion(container, "exams", options.notice, () => { location.hash = "exams"; });
-	bindAttachments(container, exam.attachments, exam.items[target]?.page);
+	const releaseAttachments = bindAttachments(container, exam.attachments, exam.items[target]?.page);
 	let showOriginal;
 	container.querySelector("#exam-results").addEventListener("click", ({ target: clicked }) => {
 		const button = clicked.closest("[data-question-preview]");
@@ -191,7 +193,12 @@ export function renderExam(container, exam, session, skills, options) {
 			retryButton.disabled = false;
 		}
 	});
-	if (waiting) return watchExam(container, exam, options.reload);
+	const stopWatching = waiting ? watchExam(container, exam, options.reload) : undefined;
+	return () => {
+		stopWatching?.();
+		releaseAttachments?.();
+		showOriginal?.dispose();
+	};
 }
 
 function attachments(files) {
@@ -204,18 +211,56 @@ function bindAttachments(container, files, page) {
 	const view = container.querySelector("#attachment-view");
 	if (!picker) return;
 	if (page && files[page - 1] && files.every((file) => file.mimeType.startsWith("image/"))) picker.selectedIndex = page - 1;
-	function show() {
+	let controller;
+	let release;
+	let viewer;
+	async function show() {
+		controller?.abort();
+		release?.();
+		release = undefined;
+		controller = new AbortController();
+		const active = controller;
 		const file = files.find((entry) => entry.id === picker.value);
-		const url = new URL(file.url, location.origin);
-		if (url.origin !== location.origin || !url.pathname.startsWith("/api/")) return;
+		if (!file.url.startsWith("/api/")) {
+			view.innerHTML = empty("附件地址无效。");
+			return;
+		}
+		const path = file.url.slice(4);
+		const url = new URL(resourceUrl(path), location.href);
 		if (page && files.length === 1 && file.mimeType === "application/pdf") url.hash = `page=${page}`;
 		const source = escape(url.href);
 		const fileName = escape(file.name);
-		view.innerHTML = `${file.mimeType === "application/pdf" ? `<iframe class="original pdf" src="${source}" title="${fileName}"></iframe>` : `<img class="original" src="${source}" alt="试卷附件 ${fileName}" />`}
-			<div><a class="button secondary" href="${source}" target="_blank" rel="noopener">打开原件</a></div>`;
+		const pdf = file.mimeType === "application/pdf";
+		const mobile = isNativeClient();
+		view.innerHTML = `${pdf ? mobile ? '<p class="muted small">原卷为 PDF，请打开原件查看。</p>' : `<iframe class="original pdf" src="${source}" title="${fileName}"></iframe>` : `<img class="original" alt="试卷附件 ${fileName}" />`}
+			<div>${mobile ? `<button class="button secondary" type="button" data-open-original data-image-path="${escape(path)}" data-image-page="${picker.selectedIndex + 1}">打开原件</button>`
+				: `<a class="button secondary" href="${source}" target="_blank" rel="noopener">打开原件</a>`}</div><p class="form-error small" role="alert"></p>`;
+		const feedback = view.querySelector(".form-error");
+		view.querySelector("[data-open-original]")?.addEventListener("click", async (event) => {
+			const button = event.currentTarget;
+			if (!pdf) {
+				viewer ??= createQuestionImageViewer(container);
+				viewer(button, "preview");
+				return;
+			}
+			button.disabled = true;
+			feedback.textContent = "";
+			try { await openDocument(path, { fileName: file.name }); }
+			catch (error) { if (feedback.isConnected) feedback.textContent = error.message; }
+			finally { button.disabled = false; }
+		});
+		if (!pdf) {
+			try { release = await loadImage(view.querySelector("img"), path, { signal: active.signal }); }
+			catch (error) { if (!active.signal.aborted && feedback.isConnected) feedback.textContent = error.message; }
+		}
 	}
-	picker.addEventListener("change", show);
-	show();
+	picker.addEventListener("change", () => { void show(); });
+	void show();
+	return () => {
+		controller?.abort();
+		release?.();
+		viewer?.dispose();
+	};
 }
 
 function regradeReport(report, examId, previous) {
@@ -301,16 +346,22 @@ function fact(label, value) {
 
 function watchExam(container, exam, reload) {
 	const id = encodeURIComponent(exam.id);
-	const source = new EventSource(`/api/exams/${id}/events`);
 	const status = container.querySelector("#paper-status");
+	let disposed = false;
+	let completed = false;
 	function show(summary) {
+		if (disposed || completed) return;
 		if (summary.status === "queued" || summary.status === "processing") status.innerHTML = examStatus(summary.status);
-		else reload();
+		else {
+			completed = true;
+			reload();
+		}
 	}
-	source.addEventListener("status", (event) => show(JSON.parse(event.data)));
+	const stopEvents = watchExamEvents(exam.id, show, () => {});
 	const check = window.setInterval(() => read(`/exams/${id}`).then(show).catch(() => {}), 12000);
 	return () => {
-		source.close();
+		disposed = true;
+		stopEvents();
 		window.clearInterval(check);
 	};
 }

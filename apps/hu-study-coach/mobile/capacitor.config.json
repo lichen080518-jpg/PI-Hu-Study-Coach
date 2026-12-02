@@ -1,0 +1,22 @@
+{
+	"appId": "cn.huxueban.coach",
+	"appName": "沪学伴",
+	"webDir": "dist",
+	"appendUserAgent": "HuStudyShell/1",
+	"backgroundColor": "#f5f7f4",
+	"android": {
+		"backgroundColor": "#f5f7f4",
+		"minWebViewVersion": 119
+	},
+	"ios": {
+		"contentInset": "never",
+		"backgroundColor": "#f5f7f4"
+	},
+	"plugins": {
+		"SystemBars": {
+			"insetsHandling": "css",
+			"initialViewportFitValueHint": "cover",
+			"style": "DARK"
+		}
+	}
+}

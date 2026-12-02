@@ -23,7 +23,7 @@ import { registerWorksheetRoutes, worksheetSummary } from "./worksheet-routes.ts
 import { registerWrongAnalysisRoutes } from "./wrong-analysis-routes.ts";
 
 const clientDirectory = new URL("../../client/", import.meta.url);
-const assets = ["api.js", "app.js", "dashboard.js", "model-settings.js", "papers.js", "question-image.js", "teacher-collection.js", "tutor.js", "ui.js", "worksheets.js", "styles.css"];
+const assets = ["api.js", "app.js", "connection.js", "dashboard.js", "model-settings.js", "papers.js", "photo-input.js", "platform.js", "question-image.js", "teacher-collection.js", "tutor.js", "ui.js", "worksheets.js", "styles.css"];
 
 export async function buildApp(options: { env?: NodeJS.ProcessEnv; tutor?: Tutor; logger?: boolean } = {}) {
 	const env = options.env ?? process.env;

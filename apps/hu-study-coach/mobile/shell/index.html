@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+		<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src https:; img-src 'self' data:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+		<meta name="theme-color" content="#12352e" />
+		<title>沪学伴 · 服务连接</title>
+		<link rel="stylesheet" href="shell.css" />
+		<script src="shell.js" defer></script>
+	</head>
+	<body>
+		<main>
+			<p class="brand">沪学伴</p>
+			<h1>连接电脑服务</h1>
+			<p>手机和电脑连接同一个局域网，并保持电脑上的沪学伴服务运行。页面和学习数据从电脑加载。</p>
+			<form id="connection-form">
+				<label for="server-address">电脑上的 HTTPS 服务地址</label>
+				<input id="server-address" type="url" required autocomplete="url" autocapitalize="off" spellcheck="false" placeholder="https://tutor.home.arpa" aria-describedby="address-help" />
+				<p id="address-help" class="hint">请先在手机浏览器中确认地址可以正常打开，并信任局域网证书。localhost 和 127.0.0.1 指手机自身。</p>
+				<p id="feedback" role="alert" aria-live="polite"></p>
+				<button type="submit">连接服务</button>
+				<button id="retry" type="button" class="secondary" hidden>重试已保存的服务</button>
+			</form>
+			<p class="hint footer">电脑上的页面更新后，在 App 中刷新即可。拍照、文件和系统能力更新时，才需要更新安装包。</p>
+		</main>
+	</body>
+</html>

@@ -1,4 +1,5 @@
 import { read, send } from "./api.js";
+import { getNativePlatform } from "./platform.js";
 import { bindForm, escape, option, pageHeader } from "./ui.js";
 
 const codexProvider = "openai-codex";
@@ -25,6 +26,7 @@ export function renderModelSettings(container, settings, { examId, notice, refre
 			<p class="form-error" role="alert"></p><div><button class="button primary" type="submit">保存模型设置</button></div>
 		</form></section>
 		<section id="codex-authorization" class="panel" hidden><div class="panel-head"><h2>OpenAI Codex 授权</h2><span id="codex-auth-status" role="status"></span></div>
+			${getNativePlatform() ? '<p class="muted small">建议在运行沪学伴服务的电脑浏览器完成首次授权，手机会共用服务端的模型配置。</p>' : ""}
 			<div id="codex-auth-actions" class="row"><button id="codex-sign-in" class="button secondary" type="button">授权 OpenAI Codex</button>
 			<a id="codex-auth-link" class="button primary" target="_blank" rel="noopener noreferrer" hidden>打开 OpenAI 授权页面</a></div>
 			<p id="codex-auth-feedback" class="form-error text-wrap" role="alert"></p>
@@ -131,6 +133,15 @@ export function renderModelSettings(container, settings, { examId, notice, refre
 
 	provider.addEventListener("change", showFields);
 	codexModel.addEventListener("change", showReasoningLevels);
+	authLink.addEventListener("click", async (event) => {
+		const native = getNativePlatform();
+		if (!native) return;
+		event.preventDefault();
+		const url = trustedAuthorizationUrl(authLink.href);
+		if (!url) return;
+		try { await native.openExternal(url); }
+		catch (error) { if (!controller.signal.aborted) authFeedback.textContent = error.message; }
+	});
 	signIn.addEventListener("click", async () => {
 		signIn.disabled = true;
 		authFeedback.textContent = "";

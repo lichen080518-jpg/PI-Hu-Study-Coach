@@ -1,4 +1,5 @@
-import { read, send, submissionKey } from "./api.js";
+import { isNativeClient, loadImage, read, resourceUrl, send, submissionKey } from "./api.js";
+import { bindNativePhotos, nativePhotoControls } from "./photo-input.js";
 import { createQuestionImageViewer } from "./question-image.js";
 import { bindForm, bindRecordDeletion, correctionReviewFacts, dateLabel, deleteRecordButton, empty, escape, examCounts, fullDateLabel, learningAdviceFacts, option, pageHeader, processIssueFacts, processIssueStatus,
 	subjectOptions, subjects, table, verdictLabels, verdictStatus, wrongCauseCategories, wrongQuestionTypes } from "./ui.js";
@@ -28,7 +29,7 @@ export function renderTeacherCollection(container, papers, session, subject) {
 			</div>
 			<div class="dropzone">
 				<label for="teacher-photo-files">添加照片</label><input id="teacher-photo-files" type="file" accept="${photoTypes.join(",")}" multiple />
-				<label for="teacher-photo-camera" class="small">拍摄一页</label><input id="teacher-photo-camera" type="file" accept="${photoTypes.join(",")}" capture="environment" />
+				${nativePhotoControls() || `<label for="teacher-photo-camera" class="small">拍摄一页</label><input id="teacher-photo-camera" type="file" accept="${photoTypes.join(",")}" capture="environment" />`}
 				<p class="muted small">支持 JPG、PNG、WebP。最多 12 张，每张最多 12 MiB，合计最多 48 MiB。</p>
 			</div>
 			<div id="teacher-photo-list" aria-live="polite"></div>
@@ -87,6 +88,7 @@ function bindPhotoUpload(container) {
 			input.value = "";
 		});
 	}
+	bindNativePhotos(form, addPhotos);
 	dropzone.addEventListener("dragover", (event) => {
 		event.preventDefault();
 		dropzone.classList.add("dragging");
@@ -159,7 +161,7 @@ export function renderTeacherPaper(container, paper, session, skills, { item, pa
 			if (summary?.isConnected) summary.focus();
 		});
 	}
-	bindCollectionActions(container, paper, id, session, { notice, refresh, openImage });
+	const releaseCollection = bindCollectionActions(container, paper, id, session, { notice, refresh, openImage });
 	if (reviewer) {
 		for (const [index, entry] of paper.items.entries()) {
 			bindForm(container, `#correct-teacher-verdict-${index}`, async (data) => {
@@ -173,6 +175,10 @@ export function renderTeacherPaper(container, paper, session, skills, { item, pa
 			});
 		}
 	}
+	return () => {
+		releaseCollection();
+		viewer?.dispose();
+	};
 }
 
 function bindCollectionActions(container, paper, id, session, { notice, refresh, openImage }) {
@@ -181,6 +187,8 @@ function bindCollectionActions(container, paper, id, session, { notice, refresh,
 	const collect = container.querySelector("#collect-teacher-item");
 	const base = `/teacher-papers/${id}`;
 	const analysisPath = (itemId) => `${base}/items/${encodeURIComponent(itemId)}/analysis`;
+	let imageController;
+	let releaseImage;
 	function currentPaperQuery() {
 		const [path, search] = location.hash.split("?");
 		if (path !== "#errors/collect") return;
@@ -194,22 +202,31 @@ function bindCollectionActions(container, paper, id, session, { notice, refresh,
 		else void refresh();
 	}
 	if (picker) {
-		function showPage() {
+		async function showPage() {
+			imageController?.abort();
+			releaseImage?.();
+			releaseImage = undefined;
+			imageController = new AbortController();
+			const active = imageController;
 			const page = Number(picker.value);
 			const { name, url } = paper.attachments[page - 1];
-			const attachment = new URL(url, location.origin);
-			const open = attachment.origin === location.origin && attachment.pathname.startsWith("/api/")
-				? `<div><a class="button secondary" href="${escape(attachment.href)}" target="_blank" rel="noopener">打开原件</a></div>` : "";
-			original.innerHTML = `<img class="original" src="/api${base}/pages/${page}" alt="原卷第 ${page} 页 · ${escape(name)}" />${open}`;
+			const path = `${base}/pages/${page}`;
+			const open = isNativeClient() ? `<div><button class="button secondary" type="button" data-teacher-original data-image-path="${escape(path)}" data-image-page="${page}">打开原件</button></div>`
+				: url.startsWith("/api/") ? `<div><a class="button secondary" href="${escape(resourceUrl(url.slice(4)))}" target="_blank" rel="noopener">打开原件</a></div>` : "";
+			original.innerHTML = `<img class="original" alt="原卷第 ${page} 页 · ${escape(name)}" />${open}<p class="form-error small" role="alert"></p>`;
+			const feedback = original.querySelector(".form-error");
+			original.querySelector("[data-teacher-original]")?.addEventListener("click", (event) => openImage(event.currentTarget, "preview"));
+			try { releaseImage = await loadImage(original.querySelector("img"), path, { signal: active.signal }); }
+			catch (error) { if (!active.signal.aborted && feedback.isConnected) feedback.textContent = error.message; }
 		}
 		picker.addEventListener("change", () => {
 			const query = currentPaperQuery();
 			if (!query) return;
 			query.set("page", picker.value);
 			history.replaceState(history.state, "", `#errors/collect?${query}`);
-			showPage();
+			void showPage();
 		});
-		showPage();
+		void showPage();
 		collect.addEventListener("click", () => {
 			const page = Number(picker.value);
 			collect.dataset.imagePage = page;
@@ -256,6 +273,10 @@ function bindCollectionActions(container, paper, id, session, { notice, refresh,
 		if (existing) watch(existing);
 		button.addEventListener("click", () => watch(startAnalysis(path, refreshWhenViewerCloses, request)));
 	}
+	return () => {
+		imageController?.abort();
+		releaseImage?.();
+	};
 }
 
 function startAnalysis(path, refresh, request = {}) {

@@ -1,8 +1,9 @@
 # 沪学伴
 
-面向一名上海初中生的局域网辅导应用。手机和电脑使用同一套网页，支持语文、数学、英语试卷批改复核、错题本、按题辅导、独立短测和 PDF 复练卷。
+面向一名上海初中生的局域网辅导应用。手机 App 和电脑浏览器共用同一套页面，支持语文、数学、英语试卷批改复核、错题本、按题辅导、独立短测和 PDF 复练卷。
 
 - `client/` 是浏览器界面，服务端同源提供静态文件。
+- `mobile/` 是 Capacitor 原生壳，只内置连接/错误页和原生能力桥接。业务 HTML、JavaScript、CSS 从配置的电脑 HTTPS 地址加载，提供 Android/iOS 工程及拍照、相册、PDF 预览和分享。
 - `server/` 是独立的 Node.js 服务，使用 Pi Agent Core、Fastify 和 SQLite。依赖版本由 `server/package-lock.json` 固定。
 
 模块职责、任务并发、多试卷调度及关键交互时序见 [代码结构与运行流程](code_structure.md)。
@@ -50,6 +51,29 @@ PDF 由主机的 Chromium、Chrome 或 Edge 生成。可用 `TUTOR_CHROMIUM_PATH
 
 [Caddy 本地 HTTPS 配置](https://caddyserver.com/docs/automatic-https#local-https)
 
+### Android / iOS App
+
+手机 App 只内置连接/错误页。首次打开填写 `https://tutor.home.arpa` 等实际配置的电脑 HTTPS 地址，连接成功后加载电脑上的 `client/` 页面，再使用学生或复核人口令登录。地址保存在手机本地，可通过「服务连接」修改；手机中的 `127.0.0.1` 指手机自身。电脑服务、局域网 DNS、证书信任和防火墙需自行配置完成。
+
+在仓库根目录执行以下命令，然后在 Android Studio 中生成 APK：
+
+```powershell
+Set-Location apps/hu-study-coach/mobile
+npm ci --ignore-scripts
+npm run sync:android
+npm run open:android
+```
+
+Android Studio、JDK/SDK 要求、APK 位置、iOS 的 Mac 构建与签名步骤见 [手机 App 开发与打包](mobile/README.md)。浏览器继续使用 server 提供的原有网页。
+
+当前壳版本为 `0.2.0`，构建号 `2`。从内置业务页面的旧版切换到此架构，需要重新生成并安装一次 APK。之后修改电脑上的 `client/`，在 App 点「刷新页面」即可加载新版，无需重新打 APK；服务端对 HTML、JavaScript、CSS 均发送 `Cache-Control: no-store`。新增原生能力、修改权限或壳本身时仍需重新打包。刷新会清除内存登录和未提交内容。
+
+App 在文档开始执行时注入原生桥接，只允许配置 HTTPS 地址的同一协议、主机和端口留在原生 WebView 内。证书验证失败或主页加载失败会返回本地连接页。首次本地连接页仅能匿名探测 `/api/session`；加载远程页面后，业务请求与服务端同源，使用 `X-Hu-Study-Client: mobile` 和 Bearer 会话。App 会话仅保存在页面内存，页面重载或系统结束页面后需要重新登录，不能使用浏览器的 HttpOnly Cookie 代替。手机原图、错题截图、实时进度和 PDF 下载均携带对应会话；服务地址变更会清理本机登录状态并丢弃旧请求结果。OpenAI Codex 凭据仍只保存在电脑服务端，首次授权建议在电脑浏览器完成。
+
+App 切后台后，已受理的整卷批改继续在电脑执行；回到前台重新获取状态。上传草稿和在线作答不会因恢复前台自动刷新而丢失。相机和相册用于添加原图；练习卷可通过系统分享保存，或在支持打印的 PDF 查看器中打印。
+
+能安装 Android APK 的鸿蒙机型可尝试 Android 版，仍需真机验收。无法安装 APK 的 HarmonyOS 7 / HarmonyOS NEXT 需要单独的 ArkWeb/ArkTS 容器；该原生壳尚未实现，本项目没有生成鸿蒙 HAP 安装包。
+
 ## 试卷、复练与统计口径
 
 - 照片支持 JPEG、PNG、WebP，也可上传 PDF。每份文件上限 12 MiB，单次至多 12 份文件、合计 48 MiB。
@@ -71,3 +95,17 @@ PDF 由主机的 Chromium、Chrome 或 Edge 生成。可用 `TUTOR_CHROMIUM_PATH
 ## 验证
 
 在 `server/` 执行 `npm run check` 和 `npm run test:integration`。集成测试使用临时数据库、模拟模型和本机 Chromium，验证权限、上传去重、无分值批改、自动错题收录、改判、按题流式回复、PDF 和短测统计。真实模型的手写识别效果需用脱敏试卷单独验收。
+
+手机接入与共享客户端的专项验证：
+
+```powershell
+# 在 apps/hu-study-coach/server/ 执行
+node --disable-warning=ExperimentalWarning --test test/mobile-security.test.ts test/mobile-client.test.mjs
+node --test ../client/test/api.test.js
+
+# 在 apps/hu-study-coach/mobile/ 执行
+npm run check
+node --test test/shell.test.mjs
+```
+
+手机构建只生成本地壳与 `native-runtime.js`，不会打包 `client/` 业务页面。这些验证不调用真实模型；局域网 HTTPS、原生权限、相机、PDF 查看器及打印能力仍需在实际部署与 Android/iOS 真机上验收。

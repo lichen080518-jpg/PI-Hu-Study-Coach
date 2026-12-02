@@ -7,7 +7,7 @@
 	"scripts": {
 		"start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/main.ts",
 		"check": "tsc --noEmit && node --check ../client/app.js",
-		"test:integration": "node --disable-warning=ExperimentalWarning --test test/workflow.test.ts test/grading-timeouts.test.ts test/grading-runtime.test.ts"
+		"test:integration": "node --disable-warning=ExperimentalWarning --test test/workflow.test.ts test/grading-timeouts.test.ts test/grading-runtime.test.ts test/mobile-security.test.ts test/mobile-client.test.mjs ../client/test/api.test.js"
 	},
 	"dependencies": {
 		"@earendil-works/pi-agent-core": "1.5.2",

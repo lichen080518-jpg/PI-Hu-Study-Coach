@@ -1,4 +1,4 @@
-import { send } from "./api.js";
+import { loadImage as loadProtectedImage, send } from "./api.js";
 import { escape } from "./ui.js";
 
 const pageScale = 1000;
@@ -7,19 +7,51 @@ const maxArea = 980000;
 
 export function createQuestionImages(container, list, canCrop, notice) {
 	const revisions = new Map();
+	const screenshots = new Map();
+	function releaseScreenshot(group) {
+		const active = screenshots.get(group);
+		active?.controller.abort();
+		active?.release?.();
+		screenshots.delete(group);
+	}
+	async function showScreenshot(group) {
+		if (!group.isConnected) return;
+		const figure = group.querySelector("[data-screenshot]");
+		const image = figure.querySelector("img");
+		const { imagePath, imageRevision } = group.dataset;
+		const path = `${imagePath}${imageRevision ? `?rev=${imageRevision}` : ""}`;
+		figure.hidden = false;
+		if (screenshots.get(group)?.path === path && !image.hidden) return;
+		releaseScreenshot(group);
+		const active = { controller: new AbortController(), path, release: undefined };
+		screenshots.set(group, active);
+		figure.querySelector("[data-screenshot-error]").hidden = true;
+		image.hidden = false;
+		try {
+			active.release = await loadProtectedImage(image, path, { signal: active.controller.signal });
+		} catch (error) {
+			if (!active.controller.signal.aborted && group.isConnected) {
+				image.hidden = true;
+				figure.querySelector("[data-screenshot-error]").hidden = false;
+			}
+		}
+	}
 	const openViewer = createQuestionImageViewer(container, (group) => {
 		const revision = Date.now();
 		revisions.set(group.dataset.imagePath, revision);
 		group.dataset.imageAvailable = "true";
 		group.dataset.imageRevision = revision;
-		showScreenshot(group);
+		void showScreenshot(group);
 		notice("已保存错题截图。");
 	});
 
 	list.addEventListener("toggle", ({ target }) => {
-		if (!target.open) return;
 		const group = target.querySelector("[data-image-path]");
-		if (group?.dataset.imageAvailable === "true") showScreenshot(group);
+		if (!target.open) {
+			if (group) releaseScreenshot(group);
+			return;
+		}
+		if (group?.dataset.imageAvailable === "true") void showScreenshot(group);
 	}, true);
 	list.addEventListener("click", ({ target }) => {
 		const action = target.closest("[data-image-action]");
@@ -32,7 +64,7 @@ export function createQuestionImages(container, list, canCrop, notice) {
 		figure.querySelector("[data-screenshot-error]").hidden = false;
 	}, true);
 
-	return ({ examId, itemId, sourcePage, hasScreenshot }) => {
+	const render = ({ examId, itemId, sourcePage, hasScreenshot }) => {
 		if (!examId || sourcePage == null) return "";
 		const path = `/exams/${encodeURIComponent(examId)}/items/${encodeURIComponent(itemId)}/image`;
 		const revision = revisions.get(path) ?? "";
@@ -47,18 +79,14 @@ export function createQuestionImages(container, list, canCrop, notice) {
 			</div>
 		</div>`;
 	};
-}
-
-function showScreenshot(group) {
-	const figure = group.querySelector("[data-screenshot]");
-	const image = figure.querySelector("img");
-	const { imagePath, imageRevision } = group.dataset;
-	const url = `/api${imagePath}${imageRevision ? `?rev=${imageRevision}` : ""}`;
-	figure.hidden = false;
-	if (image.getAttribute("src") === url && !image.hidden) return;
-	figure.querySelector("[data-screenshot-error]").hidden = true;
-	image.hidden = false;
-	image.src = url;
+	render.reset = () => {
+		for (const group of screenshots.keys()) releaseScreenshot(group);
+	};
+	render.dispose = () => {
+		render.reset();
+		openViewer.dispose();
+	};
+	return render;
 }
 
 /** Opens a question's screenshot, full page, or crop editor in the shared preview dialog. */
@@ -91,6 +119,15 @@ export function createQuestionImageViewer(container, onSave) {
 	let start;
 	let corner;
 	let region;
+	let loading;
+	let releaseImage;
+
+	function clearImage() {
+		loading?.abort();
+		releaseImage?.();
+		releaseImage = undefined;
+		image.removeAttribute("src");
+	}
 
 	function draw(value) {
 		box.hidden = !value?.width || !value?.height;
@@ -107,7 +144,10 @@ export function createQuestionImageViewer(container, onSave) {
 		draw(value);
 	}
 
-	function loadImage(mode) {
+	async function loadImage(mode) {
+		clearImage();
+		loading = new AbortController();
+		const active = loading;
 		const { group, page } = view;
 		view.mode = mode;
 		const screenshot = mode === "screenshot";
@@ -117,23 +157,26 @@ export function createQuestionImageViewer(container, onSave) {
 		fullPage.hidden = !screenshot;
 		stage.hidden = true;
 		status.textContent = `正在加载${label}…`;
-		image.src = `/api${group.dataset.imagePath}${screenshot ? "" : "?view=page"}`;
+		const failed = () => {
+			if (active.signal.aborted) return;
+			if (view?.mode === "screenshot") {
+				void loadImage("preview");
+				return;
+			}
+			status.textContent = "原卷页面加载失败。";
+			stage.hidden = true;
+		};
+		image.addEventListener("load", () => {
+			status.textContent = "";
+			stage.hidden = false;
+		}, { once: true, signal: active.signal });
+		image.addEventListener("error", failed, { once: true, signal: active.signal });
+		try {
+			releaseImage = await loadProtectedImage(image, `${group.dataset.imagePath}${screenshot ? "" : "?view=page"}`, { signal: active.signal });
+		} catch { failed(); }
 	}
-
-	image.addEventListener("load", () => {
-		status.textContent = "";
-		stage.hidden = false;
-	});
-	image.addEventListener("error", () => {
-		if (view?.mode === "screenshot") {
-			loadImage("preview");
-			return;
-		}
-		status.textContent = "原卷页面加载失败。";
-		stage.hidden = true;
-	});
 	fullPage.addEventListener("click", () => {
-		loadImage("preview");
+		void loadImage("preview");
 		close.focus();
 	});
 	stage.addEventListener("pointerdown", (event) => {
@@ -191,10 +234,10 @@ export function createQuestionImageViewer(container, onSave) {
 	dialog.addEventListener("close", () => {
 		if (dialog.open) return;
 		view = undefined;
-		image.removeAttribute("src");
+		clearImage();
 	});
 
-	return (group, mode, cropActions) => {
+	const open = (group, mode, cropActions) => {
 		const crop = mode === "crop";
 		view = { group, page: Number(group.dataset.imagePage), mode, cropActions };
 		help.hidden = !crop;
@@ -205,9 +248,16 @@ export function createQuestionImageViewer(container, onSave) {
 		start = undefined;
 		corner = undefined;
 		select(undefined);
-		loadImage(mode);
+		void loadImage(mode);
 		dialog.showModal();
 	};
+	open.dispose = () => {
+		view = undefined;
+		clearImage();
+		if (dialog.open) dialog.close();
+		dialog.remove();
+	};
+	return open;
 }
 
 function pagePoint({ clientX, clientY }, image) {
